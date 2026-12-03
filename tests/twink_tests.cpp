@@ -51,6 +51,23 @@ void requireNear(float actual, float expected, const char* message) {
 } // namespace
 
 int main() {
+    // Check the public easing equations against independent mathematical
+    // references, including both endpoints and the in/out branch boundary.
+    for (int i = 0; i <= 100; ++i) {
+        const float t = i / 100.0f;
+        const double u = t;
+        requireNear(twink::TweenEquations::easeOutQuint.compute(t),
+                    static_cast<float>(1.0 - std::pow(1.0 - u, 5)),
+                    "quintic out reference");
+        requireNear(twink::TweenEquations::easeInOutQuint.compute(t),
+                    static_cast<float>(u < 0.5 ? 16.0 * std::pow(u, 5)
+                                              : 1.0 - 16.0 * std::pow(1.0 - u, 5)),
+                    "quintic in-out reference");
+        requireNear(twink::TweenEquations::easeInCirc.compute(t),
+                    static_cast<float>(1.0 - std::sqrt(1.0 - u * u)),
+                    "circular in reference");
+    }
+
     {
         twink::TweenManager manager;
         Transform t;

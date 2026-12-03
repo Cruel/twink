@@ -50,17 +50,17 @@ float quartInOut(float t) {
     return -0.5f * (t * t * t * t - 2.0f);
 }
 float quintIn(float t) { return t * t * t * t * t; }
-float quintOut(float t) { t -= 1.0f; return -(t * t * t * t * t - 1.0f); }
+float quintOut(float t) { t -= 1.0f; return t * t * t * t * t + 1.0f; }
 float quintInOut(float t) {
     t *= 2.0f;
     if (t < 1.0f) return 0.5f * t * t * t * t * t;
     t -= 2.0f;
-    return -0.5f * (t * t * t * t * t - 2.0f);
+    return 0.5f * (t * t * t * t * t + 2.0f);
 }
 float sineIn(float t) { return -std::cos(t * halfPi) + 1.0f; }
 float sineOut(float t) { return std::sin(t * halfPi); }
 float sineInOut(float t) { return -0.5f * (std::cos(pi * t) - 1.0f); }
-float circIn(float t) { return -std::sqrt(1.0f - t * t) - 1.0f; }
+float circIn(float t) { return 1.0f - std::sqrt(1.0f - t * t); }
 float circOut(float t) { return std::sqrt(1.0f - (t - 1.0f) * (t - 1.0f)); }
 float circInOut(float t) {
     t *= 2.0f;
