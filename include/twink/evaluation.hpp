@@ -9,6 +9,7 @@
 #include <twink/evaluation/sample.hpp>
 #include <twink/evaluation/tween.hpp>
 #include <twink/evaluation/type_id.hpp>
+#include <twink/evaluation/value_tween.hpp>
 
 namespace twink {
 

@@ -28,6 +28,18 @@ int main() {
         return 1;
     }
 
+    twink::ValueTween<double> fade(0.0);
+    fade.start(tween.value());
+    if (!fade.update(std::chrono::milliseconds(500)) || fade.value() != 5.0 ||
+        !fade.retarget(15.0, std::chrono::milliseconds(250)) || fade.value() != 5.0 || fade.progress() != 0.0) {
+        return 1;
+    }
+    const auto original_end = tween.value().sample(twink::Time::from_nanoseconds(1000000000));
+    if (!original_end.is_present() || original_end.value() != 10.0 ||
+        !fade.update(std::chrono::milliseconds(250)) || fade.value() != 15.0 || !fade.completed()) {
+        return 1;
+    }
+
     std::cout << "standalone_evaluation_consumer passed\n";
     return 0;
 }

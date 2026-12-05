@@ -92,6 +92,12 @@ if(TWINK_BUILD_TESTS)
     twink_apply_strict_settings(twink_procedural_tests)
     add_test(NAME twink_procedural_tests COMMAND twink_procedural_tests)
 
+    add_executable(twink_value_tween_tests tests/value_tween_tests.cpp)
+    target_link_libraries(twink_value_tween_tests PRIVATE twink::evaluation)
+    twink_apply_warnings(twink_value_tween_tests)
+    twink_apply_strict_settings(twink_value_tween_tests)
+    add_test(NAME twink_value_tween_tests COMMAND twink_value_tween_tests)
+
     add_executable(twink_math_consumer tests/consumers/math_consumer.cpp)
     target_link_libraries(twink_math_consumer PRIVATE twink::math)
     twink_apply_warnings(twink_math_consumer)
@@ -131,6 +137,7 @@ twink_record_strict_report(
     twink_math_tests
     twink_evaluation_tests
     twink_procedural_tests
+    twink_value_tween_tests
     twink_math_consumer
     twink_evaluation_consumer
     twink_full_consumer

@@ -17,9 +17,10 @@ Dependencies flow strictly downward: `twink::twink` → `twink::evaluation` → 
   - *(Future slices add curves/paths in #4 and reactive damping/springs in #6.)*
 - **`twink::evaluation`** (`<twink/evaluation.hpp>`):
   - Pure, allocation-free two-endpoint `Tween<T, Policy>` (arbitrary-time sampling; nonzero duration holds endpoints outside `[0, duration]`; zero duration returns source before `0` and destination at/after `0`; no clock, callbacks, manager, or target writes).
+  - Self-contained `ValueTween<T, Policy>` for interruptible, explicit-delta transitions with allocation-free scalar operations.
   - Shared Animation Definition contract and non-RTTI type-erasure seam: `TypeId` (exact within a single linked-program boundary; cross-module shared visibility is required for independently loaded dynamic modules), `TypeOps`, `Sample<T>` / `SampleRef<T>` (distinct present value vs. successful absence vs. structured error), `TypedDefinition<T>`, `OutputLayout` / `LayoutId` / `ChannelHandle<T>`, reusable aligned `EvaluationBuffer` (nontrivial over-aligned custom types, stale-presence clearing, all-or-nothing error invalidation), `HeterogeneousDefinition`, and the minimal `ContractDefinitionBuilder` fixture.
   - Procedural Animation Definitions from analytical sine oscillation (`make_sine`) or custom time samplers (`make_procedural<T>`), both returning the shared `TypedDefinition`.
-  - *(Future slices add Keyframe Tracks in #3, Value Tweens in #5, Timelines & Markers in #8–#9, and pure playback-policy mapping/crossing queries in #10–#11.)*
+  - *(Future slices add Keyframe Tracks in #3, Timelines & Markers in #8–#9, and pure playback-policy mapping/crossing queries in #10–#11.)*
 - **`twink::twink`** (`<twink/twink.hpp>`):
   - Full library target (currently a buildable shell over `twink::evaluation` until Players, Bindings, Callbacks, and Managers land in #10–#13).
 
@@ -55,6 +56,30 @@ See [examples/pure_evaluation.cpp](examples/pure_evaluation.cpp) for a complete 
 The shared definition owns the callable by value. Lvalues are copied and rvalues can transfer move-only state. Keep any resources reached through borrowed references or pointers alive for all copies of the definition. Samplers must be deterministic, side-effect-free, and nonthrowing. Concurrent sampling requires a thread-safe callable and state.
 
 See [examples/procedural.cpp](examples/procedural.cpp) for a runnable example linked only to `twink::evaluation`.
+
+## Interruptible Value Tween
+
+```cpp
+#include <chrono>
+#include <twink/evaluation.hpp>
+
+int main() {
+    using namespace std::chrono_literals;
+    twink::ValueTween<double> opacity(0.0);
+    if (!opacity.retarget(1.0, 500ms, twink::EasingPreset::SineInOut) ||
+        !opacity.update(250ms) ||
+        !opacity.retarget(0.0, 150ms) ||
+        !opacity.update(150ms)) {
+        return 1;
+    }
+    return opacity.completed() && opacity.value() == 0.0 ? 0 : 1;
+}
+```
+
+- `start(definition)` starts a validated `Tween<T, Policy>` at its source. `retarget(to, duration, easing, policy)` starts from the current value with the supplied easing and policy, which default to linear easing and a default-constructed policy. Sample a specified transition at any signed local time with `definition.sample(time)`.
+- `update(delta)` accepts a canonical `Duration`, a nonnegative `Time`, or a chrono duration. Chrono input rounds toward zero to signed 64-bit nanoseconds. Negative and nonfinite deltas, conversion or elapsed-time overflow, and sampling errors leave state unchanged. A representable update at or past the endpoint completes at the exact destination.
+- A nonzero transition starts active at progress `0`. Progress reports the raw elapsed fraction in `[0, 1]` even when easing overshoots. A zero-duration transition immediately completes at the destination with progress `1`. `cancel()` holds the current value and progress with cancelled status. `restart()` reuses the retained definition, including after cancellation or completion. `snap(value)` sets the exact value, clears the definition, and returns to idle with progress `1`. Restart fails while idle.
+- The controller owns its current value and retained definition by value. The definition stores the interpolation policy and easing by value. A custom easing is a nonthrowing function pointer. Consumer code keeps any referenced policy data and function code valid for the lifetime of the definitions that use them. Value and policy operations must be nonthrowing, and pure sampling requires deterministic policies.
 
 ## Building and Strict Mode (`TWINK_STRICT=ON`)
 
@@ -103,7 +128,7 @@ Issue #2 performs a green cutover from the legacy 0.1 property-tween API to the 
 | --- | --- |
 | Easing equations vs. independent mathematical references | **#2 (delivered & expanded to all 31 presets + cubic Bézier)** |
 | Scalar & multi-value (`float[2]`) interpolation | **#2 (pure `Tween<double>` / `Tween<std::array<float, N>>`)**; property binding in **#12** |
-| Self-contained interruptible scalar value transition | **#5** (`Value Tween`) |
+| Self-contained interruptible scalar value transition | **#5 (delivered as `ValueTween`)** |
 | Standalone deterministic playback & exact completion | **#10** (`Player`) |
 | Delays, repeats, and ping-pong / yoyo traversal | **#11** (playback traversal, looping, Markers) |
 | Managed lifecycle, auto-removal, and property bindings | **#12** (Bindings & Manager) |
