@@ -257,6 +257,123 @@ void test_atomicity_seek_finish() {
             "reverse explicit finish selects iteration start without crossing next lower wrap");
 }
 
+void test_selected_wrap_sides() {
+    const auto timeline = marked_timeline();
+    const auto channel = timeline.channel<double>(ChannelId::compact(77)).value();
+    const PlaybackPolicy policy{ns(2), ns(6), {}, {}, 2};
+    Event events[32]{};
+    const EventBuffer output{events, 32};
+    for (auto orientation : {Direction::Forward, Direction::Reverse}) {
+        const auto sign = orientation == Direction::Forward ? 1 : -1;
+        const auto start = orientation == Direction::Forward ? ns(2) : ns(6);
+        const auto end = orientation == Direction::Forward ? ns(6) : ns(2);
+        const auto start_marker = orientation == Direction::Forward ? 1u : 4u;
+        const auto end_marker = orientation == Direction::Forward ? 4u : 1u;
+        auto player = TimelinePlayer::create(timeline.definition(), policy).value();
+        const auto at = [&](std::uint64_t iteration, Time local, ScaledCoordinate coordinate, PlayerState state) {
+            require(player.position().iteration == iteration && player.position().local_time == local &&
+                    player.coordinate() == coordinate && player.current_sample().read(channel).value() == local.nanoseconds() &&
+                    player.state() == state, "selected logical position, sample, coordinate and status");
+        };
+        const ScaledCoordinate wrap{ns(sign * 4), 0};
+        require(player.set_rate(sign) && player.play(output) && player.advance(ns(4), output), "arrive at canonical wrap");
+        at(1, start, wrap, PlayerState::Playing);
+        const auto sentinel = events[0];
+        for (auto mode : {FinishMode::TraverseMarkers, FinishMode::SkipMarkers}) {
+            const auto rejected = player.finish(output, mode, 0);
+            require(!rejected && rejected.error() == ErrorCode::InvalidArgument &&
+                    events[0].kind == sentinel.kind && events[0].coordinate == sentinel.coordinate,
+                    "Finish cannot move behind the selected side at equal coordinate");
+            at(1, start, wrap, PlayerState::Playing);
+        }
+        require(player.restart(output) && player.seek(end, 0), "select departing side silently");
+        at(0, end, wrap, PlayerState::Playing);
+        require(player.seek(end, 0, SeekMode::Traverse, output).size() == 0, "same-side traversal is silent");
+        const auto seek_sentinel = events[0];
+        const auto rejected_seek = player.seek(start, 1, SeekMode::Traverse, {events, 1});
+        require(!rejected_seek && rejected_seek.required_capacity() == 2 &&
+                events[0].kind == seek_sentinel.kind && events[0].coordinate == seek_sentinel.coordinate,
+                "cross-side Seek preflight counts both events and preserves output");
+        at(0, end, wrap, PlayerState::Playing);
+        auto batch = player.seek(start, 1, SeekMode::Traverse, output);
+        expect_events(events, batch.size(), {EventKind::Repeated, EventKind::Marker});
+        expect_markers(events, batch.size(), {start_marker});
+        require(events[0].position.iteration == 1 && events[1].position.iteration == 1 &&
+                events[0].coordinate == wrap && events[1].coordinate == wrap, "arriving side owns wrap observations");
+        at(1, start, wrap, PlayerState::Playing);
+        batch = player.seek(end, 0, SeekMode::Traverse, output);
+        expect_events(events, batch.size(), {EventKind::Repeated, EventKind::Marker});
+        expect_markers(events, batch.size(), {end_marker});
+        at(0, end, wrap, PlayerState::Playing);
+        require(bool(player.set_rate(sign * 0.5)), "fractional forward rate");
+        const auto advance_sentinel = std::array<Event, 2>{events[0], events[1]};
+        const auto rejected_advance = player.advance(ns(1), {events, 2});
+        require(!rejected_advance && rejected_advance.required_capacity() == 3 &&
+                player.rate().to_double() == sign * 0.5 &&
+                events[0].kind == advance_sentinel[0].kind && events[0].coordinate == advance_sentinel[0].coordinate &&
+                events[1].kind == advance_sentinel[1].kind && events[1].marker == advance_sentinel[1].marker,
+                "fractional Advance preflight includes wrap and preserves output");
+        at(0, end, wrap, PlayerState::Playing);
+        batch = player.advance(ns(1), output);
+        expect_events(events, batch.size(), {EventKind::Repeated, EventKind::Marker, EventKind::Updated});
+        expect_markers(events, batch.size(), {start_marker});
+        require(player.position().iteration == 1 && player.coordinate().remainder != 0 &&
+                player.state() == PlayerState::Playing, "fractional movement crosses wrap once");
+        const auto fractional = player.coordinate();
+        const auto fractional_sample = player.current_sample().read(channel).value();
+        const auto fractional_rejection = player.seek(end, 0, SeekMode::Traverse, {});
+        require(!fractional_rejection && fractional_rejection.required_capacity() == 3 &&
+                player.coordinate() == fractional && player.current_sample().read(channel).value() == fractional_sample &&
+                player.rate().to_double() == sign * 0.5 && player.state() == PlayerState::Playing,
+                "cross-wrap Seek failure preserves existing fractional carry");
+        batch = player.advance(ns(1), output);
+        expect_events(events, batch.size(), {EventKind::Updated});
+        at(1, ns(start.nanoseconds() + sign), {ns(sign * 5), 0}, PlayerState::Playing);
+        require(player.seek(start, 1) && player.set_rate(-sign, output), "reverse at selected arriving side");
+        at(1, start, wrap, PlayerState::Playing);
+        batch = player.finish(output, FinishMode::TraverseMarkers, 1);
+        expect_events(events, batch.size(), {EventKind::Completed});
+        require(player.state() == PlayerState::Completed && player.position().iteration == 1,
+                "valid selected-side Finish settles without relocation");
+
+        require(player.set_rate(sign) && player.restart(output) && player.seek(start, 1) &&
+                player.set_rate(-sign, output), "reverse from arriving side");
+        batch = player.advance(ns(1), output);
+        expect_events(events, batch.size(), {EventKind::Repeated, EventKind::Marker, EventKind::Updated});
+        expect_markers(events, batch.size(), {end_marker});
+        at(0, ns(end.nanoseconds() - sign), {ns(sign * 3), 0}, PlayerState::Playing);
+        require(bool(player.seek(end, 0)), "select prior side");
+        require(!player.finish(output, FinishMode::TraverseMarkers, 1), "reverse Finish behind logical side rejected");
+        at(0, end, wrap, PlayerState::Playing);
+        require(bool(player.set_rate(sign, output)), "reverse back at prior side");
+        const auto finish_sentinel = events[0];
+        const auto rejected_finish = player.finish({events, 1}, FinishMode::TraverseMarkers, 1);
+        require(!rejected_finish && rejected_finish.required_capacity() == 6 &&
+                player.rate().to_double() == sign && events[0].kind == finish_sentinel.kind &&
+                events[0].coordinate == finish_sentinel.coordinate, "Finish counts departure wrap and preserves output");
+        at(0, end, wrap, PlayerState::Playing);
+        batch = player.finish(output, FinishMode::TraverseMarkers, 1);
+        expect_events(events, batch.size(), {EventKind::Repeated, EventKind::Marker, EventKind::Marker,
+                    EventKind::Marker, EventKind::Marker, EventKind::Completed});
+        require(events[5].completion == CompletionReason::Forced, "forced completion after wrap observations");
+        at(1, end, {ns(sign * 8), 0}, PlayerState::Completed);
+
+        require(player.restart(output) && player.seek(end, 0), "select prior terminal");
+        batch = player.finish(output, FinishMode::TraverseMarkers, 0);
+        expect_events(events, batch.size(), {EventKind::Completed});
+        at(0, end, wrap, PlayerState::Completed);
+        require(player.restart(output) && player.seek(end, 0), "select prior terminal before canonical Seek");
+        batch = player.seek_transport(wrap.whole, SeekMode::Traverse, output);
+        expect_events(events, batch.size(), {EventKind::Repeated, EventKind::Marker});
+        expect_markers(events, batch.size(), {start_marker});
+        at(1, start, wrap, PlayerState::Playing);
+        MarkerCrossing pure[8]{};
+        const auto coordinate_only = playback_crossings(timeline.marker_track(), policy,
+            {wrap, wrap, orientation}, {pure, 8});
+        require(coordinate_only && coordinate_only.size() == 0, "pure coordinate-only equality remains empty");
+    }
+}
+
 void test_zero_length_and_huge_capacity() {
     const auto timeline = marked_timeline();
     Event events[32]{};
@@ -271,6 +388,16 @@ void test_zero_length_and_huge_capacity() {
             "coincident instant activations bounded and ordered");
     require(instant.advance(ns(0),buffer).size() == 2 && instant.state() == PlayerState::Completed &&
             instant.position().progress == 1, "instant finite schedule settles on zero advance");
+    require(instant.restart(buffer) && instant.seek(ns(4), 0), "select first coincident instant");
+    batch = instant.seek(ns(4), 2, SeekMode::Traverse, buffer);
+    expect_events(events, batch.size(), {EventKind::Repeated, EventKind::Marker, EventKind::Marker,
+        EventKind::Repeated, EventKind::Marker, EventKind::Marker});
+    require(instant.position().iteration == 2 && instant.coordinate().whole == ns(0),
+            "explicit coincident instant seek observes only later iterations");
+    batch = instant.seek(ns(4), 0, SeekMode::Traverse, buffer);
+    expect_events(events, batch.size(), {EventKind::Repeated, EventKind::Marker, EventKind::Marker,
+        EventKind::Repeated, EventKind::Marker, EventKind::Marker});
+    require(instant.position().iteration == 0, "explicit instant retraversal observes earlier iterations");
     policy.initial_delay = duration_ns(2);
     policy.repeat_delay = duration_ns(3);
     auto delayed = TimelinePlayer::create(timeline.definition(),policy).value();
@@ -339,6 +466,7 @@ int main() {
     test_wrap_and_retrace();
     test_ping_pong_partition();
     test_atomicity_seek_finish();
+    test_selected_wrap_sides();
     test_zero_length_and_huge_capacity();
     test_marker_sample_failure();
     std::cout << "twink_playback_player_tests passed\n";

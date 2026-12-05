@@ -8,6 +8,7 @@
 #include <optional>
 
 #include <twink/playback/event.hpp>
+#include <twink/evaluation/detail/traversal.hpp>
 
 namespace twink {
 
@@ -23,8 +24,7 @@ struct PlayerUpdate {
     bool evaluate = false;
     std::optional<evaluation::TraversalQuery> traversal;
     bool events_first = false;
-    std::uint64_t min_iteration = 0;
-    std::uint64_t max_iteration = std::numeric_limits<std::uint64_t>::max();
+    std::optional<evaluation::detail::TraversalSides> sides;
 };
 
 // A Player proposes transport changes on a copy, then commits them together
@@ -59,7 +59,7 @@ private:
     }
     Result<PlayerUpdate> change_state(PlayerState from, PlayerState to, EventKind event) noexcept;
     Result<void> map_position(bool settle) noexcept;
-    PlayerUpdate seek_update(ScaledCoordinate previous, SeekMode mode) noexcept;
+    PlayerUpdate seek_update(ScaledCoordinate previous, std::uint64_t previous_iteration, SeekMode mode) noexcept;
 
     evaluation::PlaybackPolicy policy_;
     ScaledCoordinate coordinate_{};

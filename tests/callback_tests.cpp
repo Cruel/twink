@@ -244,6 +244,81 @@ void test_nested_finish_and_retarget() {
             "chained traversal first advances next update and one-off completion stays consumed");
 }
 
+void test_managed_selected_wrap_sides() {
+    using namespace twink::evaluation;
+    TimelineBuilder builder;
+    const auto channel = ChannelId::compact(1);
+    require(builder.add(channel, ns(0), Tween<double>::create(0., 10., dur(10)).value()).has_value() &&
+            builder.add_marker(Marker(ns(0), MarkerId::compact(1))).has_value() &&
+            builder.add_marker(Marker(ns(10), MarkerId::compact(2))).has_value(), "author marked repeat");
+    const auto timeline = builder.build().value();
+    const auto key = timeline.channel<double>(channel).value();
+    double target = -1;
+    int writes = 0;
+    TimelineBindings bindings;
+    require(bindings.add(key, Binding<double>::setter([&](double value) noexcept {
+        target = value; ++writes;
+    })).has_value(), "bind marked channel");
+    auto player = Player<HeterogeneousDefinition>::create(timeline.definition(),
+        PlaybackPolicy{ns(0), ns(10), {}, {}, 2}).value();
+    Manager manager;
+    auto handle = manager.add(std::move(player), bindings).value();
+    require(manager.reserve_dispatch(8).has_value(), "reserve wrap dispatch");
+    std::vector<EventKind> seen;
+    double expected = 0;
+    auto subscription = manager.subscribe(handle, [&](const Event& event) {
+        require(target == expected && manager.sample(handle).value()->read(key).value() == expected,
+                "bound and sampled values committed before wrap callback");
+        seen.push_back(event.kind);
+    }).value();
+    ManagedEvent events[8]{};
+    const ManagedEventBuffer output{events, 8, EventDelivery::Dispatch};
+    require(manager.play(handle, output).size() == 2, "play");
+    require(manager.seek(handle, ns(10), 0).size() == 0 && target == 10., "silent departing-side Seek writes only");
+    seen.clear();
+    const auto before_writes = writes;
+    const auto sentinel = events[0];
+    const auto rejected_seek = manager.seek(handle, ns(0), 1, SeekMode::Traverse, {events, 1, EventDelivery::Dispatch});
+    require(!rejected_seek && rejected_seek.required_capacity() == 2 && seen.empty() &&
+            writes == before_writes && target == 10. &&
+            manager.position(handle).value().iteration == 0 && manager.sample(handle).value()->read(key).value() == 10. &&
+            events[0].player == sentinel.player && events[0].event.kind == sentinel.event.kind &&
+            events[0].event.coordinate == sentinel.event.coordinate, "managed wrap Seek rejects atomically");
+    expected = 0.;
+    require(manager.seek(handle, ns(0), 1, SeekMode::Traverse, output).size() == 2 &&
+            seen == std::vector<EventKind>{EventKind::Repeated, EventKind::Marker} &&
+            events[1].event.marker->id() == MarkerId::compact(1), "managed wrap Seek commits then dispatches");
+    seen.clear();
+    require(!manager.finish(handle, output, FinishMode::TraverseMarkers, 0) &&
+            target == 0. && seen.empty() && manager.status(handle).value() == PlayerState::Playing,
+            "managed Finish behind coincident side rejected");
+    require(manager.seek(handle, ns(10), 0).size() == 0 && target == 10., "restore departing side");
+    const auto before_advance = writes;
+    const auto rejected_advance = manager.update(ns(1), {events, 2, EventDelivery::Dispatch});
+    require(!rejected_advance && rejected_advance.required_capacity() == 3 && target == 10. &&
+            writes == before_advance && seen.empty() && manager.position(handle).value().iteration == 0,
+            "managed wrap Advance rejects before write or dispatch");
+    expected = 1.;
+    require(manager.update(ns(1), output).size() == 3 &&
+            seen == std::vector<EventKind>{EventKind::Repeated, EventKind::Marker, EventKind::Updated} &&
+            events[0].event.coordinate.whole == ns(10) && events[1].event.marker->id() == MarkerId::compact(1),
+            "managed Advance retries full ordered wrap batch");
+    seen.clear();
+    require(manager.seek(handle, ns(10), 0).size() == 0 && target == 10., "restore departing side before Finish");
+    const auto before_finish = writes;
+    const auto rejected_finish = manager.finish(handle, {events, 3, EventDelivery::Dispatch}, FinishMode::TraverseMarkers, 1);
+    require(!rejected_finish && rejected_finish.required_capacity() == 4 && writes == before_finish &&
+            seen.empty() && manager.position(handle).value().iteration == 0 &&
+            manager.status(handle).value() == PlayerState::Playing, "managed Finish capacity rollback");
+    expected = 10.;
+    require(manager.finish(handle, output, FinishMode::TraverseMarkers, 1).size() == 4 &&
+            seen == std::vector<EventKind>{EventKind::Repeated, EventKind::Marker, EventKind::Marker, EventKind::Completed} &&
+            events[1].event.marker->id() == MarkerId::compact(1) &&
+            events[2].event.marker->id() == MarkerId::compact(2) &&
+            manager.status(handle).value() == PlayerState::Completed,
+            "managed Finish delivers both arriving and terminal Markers");
+}
+
 void test_subscription_lifetime_and_moves() {
     Subscription expired, transferred;
     std::weak_ptr<int> weak;
@@ -287,5 +362,6 @@ int main() {
     test_capacity_and_clear();
     test_markers_and_finish();
     test_nested_finish_and_retarget();
+    test_managed_selected_wrap_sides();
     test_subscription_lifetime_and_moves();
 }

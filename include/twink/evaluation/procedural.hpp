@@ -22,6 +22,7 @@ enum class ProceduralExtrapolation {
 // Hold samples the nearest endpoint outside the domain, including time zero for
 // a zero-duration definition. Absent returns absence without invoking the sampler.
 // The sampler's value, absence, or error is preserved at every valid local time.
+// Null pointers and empty standard function wrappers are rejected before capture.
 //
 // The definition copies an lvalue sampler or moves an rvalue sampler into shared
 // ownership. The caller keeps borrowed state (references, pointers, or reference
@@ -35,11 +36,8 @@ Result<TypedDefinition<T>> make_procedural(
     if (extrapolation != ProceduralExtrapolation::Hold && extrapolation != ProceduralExtrapolation::Absent) {
         return Result<TypedDefinition<T>>::err(ErrorCode::UnsupportedPolicy, "Invalid procedural extrapolation.");
     }
-    using SamplerType = std::remove_reference_t<Sampler>;
-    if constexpr (std::is_pointer_v<SamplerType> || std::is_member_pointer_v<SamplerType>) {
-        if (sampler == nullptr) {
-            return Result<TypedDefinition<T>>::err(ErrorCode::InvalidArgument, "Procedural sampler is null.");
-        }
+    if (!detail::sampler_present(sampler)) {
+        return Result<TypedDefinition<T>>::err(ErrorCode::InvalidArgument, "Sampler is empty.");
     }
     return TypedDefinition<T>::from_sampler(
         duration, [duration, extrapolation, sampler = std::forward<Sampler>(sampler)](Time local_time) noexcept {

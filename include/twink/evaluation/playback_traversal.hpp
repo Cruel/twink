@@ -14,6 +14,8 @@ struct TraversalQuery {
     Direction orientation = Direction::Forward;
     // Include the exact departure coordinate explicitly (e.g. initial
     // activation at zero delay). Normal traversal excludes departure.
+    // This coordinate-only query does not identify a selected iteration side:
+    // equal coordinates are empty unless include_departure is requested.
     bool include_departure = false;
 };
 

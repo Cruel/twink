@@ -10,6 +10,8 @@ Native Linux sanitizer gates use `--sanitize` (ASan, UBSan and leak detection); 
 
 ## Required gate ledger
 
+**Recertification required after #15.** The results below certify the earlier implementation, not the new follow-up. The independent audit found two public contract defects that must be fixed and certified before #14 and #1 close.
+
 A row is passed only after the full build, tests/examples, flags and all nine independent consumer gates succeed. The tested implementation commit is `fcf89050b5b206f87437fab0f4c1e8e4479420f5`. [CI run 47494539236](https://github.com/Cruel/twink/actions/runs/47494539236) completed successfully (10/10 jobs); the per-job logs and artifacts retain the actual flags, links, allocation windows and test results. A required failed or unavailable row blocks #14 and umbrella closure without explicit maintainer waiver.
 
 | Toolchain | Debug | Release |
@@ -58,4 +60,4 @@ All ratios are below the 3x bound. Each final gate reported zero allocations in 
 
 ## Remaining scope
 
-All required gates are recorded as passed; the owning-slice portability defect found during certification is corrected and re-certified. No unresolved required gate or known implementation blocker remains in this audit. Optional unsupported checks are listed above; no waiver was used. The umbrella and #14 remain subject to maintainer acceptance.
+The earlier matrix passed, but #15 must be implemented and the complete matrix rerun before the umbrella and #14 can close. Optional unsupported checks are listed above; no waiver was used.

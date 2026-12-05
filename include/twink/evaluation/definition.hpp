@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <new>
 #include <type_traits>
@@ -28,6 +29,29 @@ struct DefinitionMetadata {
 };
 
 namespace detail {
+
+// Inspect only callable forms with a defined empty state. Custom policies
+// need not be bool-convertible and must never be invoked during validation.
+template <typename> struct IsStandardFunction : std::false_type {};
+template <typename R, typename... Args>
+struct IsStandardFunction<std::function<R(Args...)>> : std::true_type {};
+template <typename> struct IsReferenceWrapper : std::false_type {};
+template <typename T>
+struct IsReferenceWrapper<std::reference_wrapper<T>> : std::true_type {};
+
+template <typename Fn>
+bool sampler_present(const Fn& sampler) noexcept {
+    using Type = std::remove_cv_t<Fn>;
+    if constexpr (std::is_pointer_v<Type> || std::is_member_pointer_v<Type>) {
+        return sampler != nullptr;
+    } else if constexpr (IsStandardFunction<Type>::value) {
+        return static_cast<bool>(sampler);
+    } else if constexpr (IsReferenceWrapper<Type>::value) {
+        return sampler_present(sampler.get());
+    } else {
+        return true;
+    }
+}
 
 // Only explicit two-endpoint Tweens carry destination-transition provenance.
 // Arbitrary callable/procedural definitions must not acquire Retarget semantics.
@@ -109,8 +133,14 @@ public:
                             detail::HasExplicitDestination<std::decay_t<ConcreteDef>>::value));
     }
 
+    // Detect null pointers and empty standard function wrappers before erasure.
+    // Caller policies must remain nonthrowing and deterministic; borrowed state
+    // must remain valid for every subsequent sample.
     template <typename Fn>
     static Result<TypedDefinition> from_sampler(Duration duration, Fn&& sampler) {
+        if (!detail::sampler_present(sampler)) {
+            return Result<TypedDefinition>::err(ErrorCode::InvalidArgument, "Sampler is empty.");
+        }
         using DecayedFn = std::decay_t<Fn>;
         auto* raw = new (std::nothrow)
             detail::CallableDefinitionModel<T, DecayedFn>(duration, std::forward<Fn>(sampler));

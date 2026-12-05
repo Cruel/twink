@@ -237,8 +237,10 @@ public:
         return seek(local_time, position().iteration, mode, output);
     }
 
-    // An explicit iteration disambiguates repeated local times. Traversal
-    // uses the coordinate interval, excluding the departure as usual.
+    // An explicit iteration disambiguates repeated local times. At a Repeat
+    // wrap the departing end and arriving start may share a coordinate.
+    // Traverse visits the unvisited arriving side, not the departing Marker;
+    // selecting the same logical side is silent. Ping-pong turns stay shared.
     EventBatch seek(Time local_time, std::uint64_t iteration, SeekMode mode = SeekMode::Silent,
                     EventBuffer output = {}) noexcept {
         return apply(output, [local_time, iteration, mode](auto& next) {
@@ -288,7 +290,7 @@ private:
         auto count = update.count;
         if (update.traversal) {
             auto prepared = TraversalPlan::prepare(samples_.markers(), next.policy(), *update.traversal,
-                true, update.min_iteration, update.max_iteration);
+                true, update.sides);
             if (!prepared) return EventBatch(0, prepared.error());
             if (prepared.value().count() > std::numeric_limits<std::size_t>::max() - count)
                 return EventBatch(0, {ErrorCode::EventCountOverflow, "Event count overflow."});

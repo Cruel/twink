@@ -111,11 +111,14 @@ Result<PlayerUpdate> PlayerTransport::finish(FinishMode mode, std::optional<std:
     const auto at = evaluation::coordinate_at(policy_, target.local_time, iteration, orientation_);
     if (!at) return Result<PlayerUpdate>::err(at.error());
     const auto previous = coordinate_;
+    const auto previous_iteration = position_.iteration;
     // Natural reverse settlement includes the initial delay back to origin.
     const auto destination = !terminal && !advancing ? ScaledCoordinate{} : at.value();
     const auto from = s.clamp(previous, orientation_);
     const auto to = s.clamp(destination, orientation_);
-    if ((advancing && to < from) || (!advancing && from < to))
+    const bool before = to < from || (to == from && iteration < previous_iteration);
+    const bool after = from < to || (from == to && previous_iteration < iteration);
+    if ((advancing && before) || (!advancing && after))
         return Result<PlayerUpdate>::err(ErrorCode::InvalidArgument, "Terminal position is behind the current traversal.");
     coordinate_ = destination;
     position_ = target;
@@ -123,10 +126,7 @@ Result<PlayerUpdate> PlayerTransport::finish(FinishMode mode, std::optional<std:
     auto update = lifecycle({EventKind::Completed, position_, CompletionReason::Forced}, true);
     if (mode == FinishMode::TraverseMarkers) {
         update.traversal = evaluation::TraversalQuery{previous, coordinate_, orientation_};
-        // Explicit intermediate finish stops at the selected endpoint, not
-        // the following iteration at the same zero-delay coordinate.
-        if (advancing) update.max_iteration = iteration;
-        else update.min_iteration = iteration;
+        update.sides = evaluation::detail::TraversalSides{previous_iteration, iteration};
     }
     return Result<PlayerUpdate>::ok(update);
 }
@@ -145,12 +145,15 @@ Result<PlayerUpdate> PlayerTransport::resume() noexcept {
     return change_state(PlayerState::Paused, PlayerState::Playing, EventKind::Resumed);
 }
 
-PlayerUpdate PlayerTransport::seek_update(ScaledCoordinate previous, SeekMode mode) noexcept {
+PlayerUpdate PlayerTransport::seek_update(ScaledCoordinate previous, std::uint64_t previous_iteration,
+                                          SeekMode mode) noexcept {
     if (!has_traversal()) state_ = PlayerState::Idle;
     PlayerUpdate update;
     update.evaluate = true;
-    if (mode == SeekMode::Traverse)
+    if (mode == SeekMode::Traverse) {
         update.traversal = evaluation::TraversalQuery{previous, coordinate_, orientation_};
+        update.sides = evaluation::detail::TraversalSides{previous_iteration, position_.iteration};
+    }
     return update;
 }
 
@@ -160,15 +163,12 @@ Result<PlayerUpdate> PlayerTransport::seek(Time local_time, std::uint64_t iterat
     const auto at = evaluation::coordinate_at(policy_, local_time, iteration, orientation_);
     if (!at) return Result<PlayerUpdate>::err(at.error());
     const auto previous = coordinate_;
+    const auto previous_iteration = position_.iteration;
     coordinate_ = at.value();
     const auto s = PlaybackSchedule::create(policy_).value();
     position_ = s.position(iteration, s.offset(local_time, iteration, orientation_),
                            orientation_, travel_ == orientation_);
-    auto update = seek_update(previous, mode);
-    // Local seek selects an explicit side of a shared wrap coordinate.
-    if (s.clamp(previous, orientation_) < s.clamp(coordinate_, orientation_)) update.max_iteration = iteration;
-    else update.min_iteration = iteration;
-    return Result<PlayerUpdate>::ok(update);
+    return Result<PlayerUpdate>::ok(seek_update(previous, previous_iteration, mode));
 }
 
 Result<PlayerUpdate> PlayerTransport::seek_transport(ScaledCoordinate coordinate, SeekMode mode) noexcept {
@@ -178,12 +178,13 @@ Result<PlayerUpdate> PlayerTransport::seek_transport(ScaledCoordinate coordinate
     if (s.below_origin(coordinate, orientation_) || s.beyond_limit(coordinate, orientation_))
         return Result<PlayerUpdate>::err(ErrorCode::InvalidArgument, "Seek coordinate outside playback policy.");
     const auto previous = coordinate_;
+    const auto previous_iteration = position_.iteration;
     // Transport seek selects a canonical whole coordinate and resets carry.
     // Its public argument is a whole signed Time (fraction is always zero).
     coordinate_ = coordinate;
     const auto mapped = map_position(false);
     if (!mapped) return Result<PlayerUpdate>::err(mapped.error());
-    return Result<PlayerUpdate>::ok(seek_update(previous, mode));
+    return Result<PlayerUpdate>::ok(seek_update(previous, previous_iteration, mode));
 }
 
 Result<PlayerUpdate> PlayerTransport::advance(Time delta) noexcept {
@@ -191,6 +192,7 @@ Result<PlayerUpdate> PlayerTransport::advance(Time delta) noexcept {
         return Result<PlayerUpdate>::err(ErrorCode::NegativeDelta, "Advance delta must be nonnegative.");
     if (state_ != PlayerState::Playing) return Result<PlayerUpdate>::ok({});
     const auto previous = coordinate_;
+    const auto previous_iteration = position_.iteration;
     if (delta > Time::zero() && !rate_.is_zero()) {
         const auto scaled = advance_coordinate(coordinate_, delta, rate_);
         if (!scaled) return Result<PlayerUpdate>::err(scaled.error());
@@ -213,8 +215,10 @@ Result<PlayerUpdate> PlayerTransport::advance(Time delta) noexcept {
         update.events[1] = {EventKind::Completed, position_, CompletionReason::Natural};
         update.count = 2;
     }
-    if (previous != coordinate_)
+    if (previous != coordinate_) {
         update.traversal = evaluation::TraversalQuery{previous, coordinate_, orientation_};
+        update.sides = evaluation::detail::TraversalSides{previous_iteration, position_.iteration};
+    }
     return Result<PlayerUpdate>::ok(update);
 }
 

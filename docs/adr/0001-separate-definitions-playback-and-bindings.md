@@ -12,3 +12,5 @@ Mutable builders prepare validated definitions with inspectable authored data an
 - Existing Twink 0.1 APIs and ABI are not compatibility constraints; retain capabilities and useful implementation code rather than the inherited raw-reference/accessor architecture.
 
 The shared definition contract distinguishes a present typed value, successful absence and error. A heterogeneous definition has a typed output layout rather than a mandatory scalar return type; transport is independent of shape. Immutable definitions own authored data and callable state (or explicitly document borrowing). No fixed global value variant is necessary. Deterministic sampling requires deterministic caller policies.
+
+Detectably null function pointers and empty standard function wrappers are rejected with InvalidArgument before wrapping or type erasure, including builder forwarding. Factory validation does not invoke a sampler or assume custom callable truthiness. Borrowed state must remain valid for all uses.

@@ -195,6 +195,56 @@ void reject_malformed_procedural_inputs() {
             "null sampler function pointer returns a structured error");
 }
 
+void reject_empty_callable_forms() {
+    using twink::Sample;
+    using twink::TypedDefinition;
+    using twink::ErrorCode;
+    const auto duration = Duration::from_nanoseconds(10).value();
+    using SamplePointer = Sample<int> (*)(Time);
+    using ValuePointer = int (*)(Time);
+    SamplePointer null_sample = nullptr;
+    const std::function<Sample<int>(Time)> empty_sample;
+    const std::function<int(Time)> empty_value;
+    const auto invalid = [](const auto& result) {
+        return !result && result.error() == ErrorCode::InvalidArgument;
+    };
+    require(invalid(TypedDefinition<int>::from_sampler(duration, null_sample)), "direct null function pointer rejected");
+    require(invalid(TypedDefinition<int>::from_sampler(duration, empty_sample)), "direct empty function rejected");
+    require(invalid(twink::make_procedural<int>(duration, null_sample)), "procedural null Sample pointer rejected");
+    require(invalid(twink::make_procedural<int>(duration, ValuePointer{})), "procedural null value pointer rejected");
+    require(invalid(twink::make_procedural<int>(duration, empty_sample)), "procedural empty Sample function rejected");
+    require(invalid(twink::make_procedural<int>(duration, empty_value)), "procedural empty value function rejected");
+    require(invalid(TypedDefinition<int>::from_sampler(duration, std::cref(empty_sample))) &&
+            invalid(twink::make_procedural<int>(duration, std::cref(empty_value))),
+            "detectably empty borrowed standard wrappers rejected");
+    twink::ContractDefinitionBuilder builder;
+    require(invalid(builder.add_sampler_channel<int>(duration, null_sample)) &&
+            invalid(builder.add_sampler_channel<int>(duration, empty_sample)), "builder forwards validation");
+    struct Custom {
+        explicit operator bool() const noexcept { return false; }
+        Sample<int> operator()(Time) const noexcept { return Sample<int>::present(23); }
+    };
+    const auto custom = TypedDefinition<int>::from_sampler(duration, Custom{});
+    require(custom && custom.value().sample(Time::zero()).value() == 23, "custom callable truthiness is irrelevant");
+    const auto wrapped = twink::make_procedural<int>(duration, Custom{});
+    require(wrapped && wrapped.value().sample(Time::zero()).value() == 23, "custom callable survives wrapping");
+    auto unique = TypedDefinition<int>::from_sampler(duration,
+        [value = std::make_unique<int>(42)](Time) noexcept { return Sample<int>::present(*value); });
+    require(unique && unique.value().sample(Time::zero()).value() == 42, "direct move-only callable retained");
+    int calls = 0;
+    std::function<Sample<int>(Time)> good = [&calls](Time) noexcept {
+        ++calls; return Sample<int>::present(7);
+    };
+    const auto good_definition = TypedDefinition<int>::from_sampler(duration, good);
+    require(good_definition && calls == 0, "no sampling on factory validation");
+    require(good_definition.value().sample(Time::zero()).value() == 7 && calls == 1, "valid function retained");
+    const auto handle = builder.add_sampler_channel<int>(duration, [](Time) noexcept {
+        return Sample<int>::present(9);
+    });
+    const auto built = builder.build();
+    require(handle && built && built.value().output_layout().channel_count() == 1, "invalid additions leave builder unchanged");
+}
+
 void own_procedural_sampler_state() {
     std::weak_ptr<const int> captured_state;
     twink::TypedDefinition<int> definition;
@@ -226,5 +276,6 @@ int main() {
     sample_periodic_sine();
     wrap_sine_phase_at_canonical_limits();
     reject_malformed_procedural_inputs();
+    reject_empty_callable_forms();
     own_procedural_sampler_state();
 }

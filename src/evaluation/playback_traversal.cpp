@@ -105,8 +105,7 @@ bool TraversalPlan::add_regular_markers(std::size_t begin, std::size_t end,
 }
 
 Result<TraversalPlan> TraversalPlan::prepare(const MarkerTrack& track, PlaybackPolicy policy,
-        TraversalQuery query, bool lifecycle, std::uint64_t min_iteration,
-        std::uint64_t max_iteration) noexcept {
+        TraversalQuery query, bool lifecycle, std::optional<TraversalSides> sides) noexcept {
     const auto checked = PlaybackSchedule::create(policy);
     if (!checked) return Result<TraversalPlan>::err(checked.error());
     if (!valid_direction(query.orientation))
@@ -118,16 +117,55 @@ Result<TraversalPlan> TraversalPlan::prepare(const MarkerTrack& track, PlaybackP
         return Result<TraversalPlan>::err(ErrorCode::TimeOverflow, "Infinite traversal coordinate overflow.");
     plan.orientation_ = query.orientation;
     plan.lifecycle_ = lifecycle;
-    plan.min_iteration_ = min_iteration;
-    plan.max_iteration_ = std::min(max_iteration, s.last);
+    plan.min_iteration_ = 0;
+    plan.max_iteration_ = s.last;
     plan.markers_ = &track.markers();
     plan.marker_first_ = marker_lower(*plan.markers_, policy.start);
     plan.marker_last_ = marker_upper(*plan.markers_, policy.end);
     const auto from = s.clamp(query.from, query.orientation);
     const auto to = s.clamp(query.to, query.orientation);
-    if (from == to && (!query.include_departure || from.fraction != 0))
+    const bool same_coordinate = from == to;
+    const bool side_change = sides && !s.ping_pong() && same_coordinate && sides->from != sides->to && from.fraction == 0;
+    if (same_coordinate && !side_change && (!query.include_departure || from.fraction != 0))
         return Result<TraversalPlan>::ok(plan);
-    plan.advancing_ = !(to < from);
+    plan.advancing_ = same_coordinate && side_change ? sides->from < sides->to : !(to < from);
+
+    if (sides) {
+        // A local Seek/Finish selects the destination iteration explicitly.
+        // At a coincident coordinate, this clips the unvisited side of arrival.
+        if (plan.advancing_) plan.max_iteration_ = std::min(s.last, sides->to);
+        else plan.min_iteration_ = sides->to;
+
+        // At an exact activation coordinate a selected prior terminal/hold
+        // and the next iteration's start can both be valid. Only include the
+        // departure coordinate if movement crosses to the other side; clip
+        // the departing iteration so its Marker group is never re-emitted.
+        if (!s.ping_pong() && from.fraction == 0 && from.whole >= s.initial) {
+            if (s.period == 0 && from.whole == s.initial && side_change) {
+                query.include_departure = true;
+                if (plan.advancing_) plan.min_iteration_ = sides->from + 1;
+                else plan.max_iteration_ = sides->from - 1;
+            } else if (s.period != 0) {
+                const auto elapsed = from.whole - s.initial;
+                const auto boundary = elapsed / s.period;
+                if (elapsed % s.period == 0 && boundary != 0 && boundary <= s.last) {
+                    if (plan.advancing_ && sides->from < boundary) {
+                        query.include_departure = true;
+                        plan.min_iteration_ = boundary;
+                    } else if (!plan.advancing_ && sides->from >= boundary) {
+                        query.include_departure = true;
+                        plan.max_iteration_ = std::min(plan.max_iteration_, boundary - 1);
+                    }
+                }
+            }
+        }
+        // Ping-pong has a shared turn, not a discontinuous wrap: its
+        // departure remains excluded even after an exact rate reversal.
+        // A same-coordinate query only traverses if it selected a real
+        // logical boundary, not merely a phase/direction change.
+        if (same_coordinate && !query.include_departure)
+            return Result<TraversalPlan>::ok(plan);
+    }
     if (plan.advancing_) {
         plan.low_ = from.whole + (from.fraction != 0 || !query.include_departure ? 1 : 0);
         plan.high_ = to.whole;

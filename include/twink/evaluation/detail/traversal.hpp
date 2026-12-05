@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <optional>
 #include <twink/evaluation/detail/playback_schedule.hpp>
 #include <twink/evaluation/playback_traversal.hpp>
 
@@ -13,13 +14,20 @@ struct TraversalObservation {
     MarkerCrossing crossing;
 };
 
-// Shared allocation-free preflight and emission. Restrict iterations for an
-// explicit local Seek/Finish at an ambiguous zero-delay boundary.
+// Selected logical iterations supplement a coordinate query for stateful
+// transport. Coordinate-only callers leave this absent.
+struct TraversalSides {
+    std::uint64_t from;
+    std::uint64_t to;
+};
+
+// Shared allocation-free preflight and emission for coordinate-only and
+// side-aware traversal. A selected departure side excludes only observations
+// already visited; a selected destination side bounds the arriving iteration.
 class TraversalPlan {
 public:
     static Result<TraversalPlan> prepare(const MarkerTrack&, PlaybackPolicy, TraversalQuery,
-        bool lifecycle, std::uint64_t min_iteration = 0,
-        std::uint64_t max_iteration = std::numeric_limits<std::uint64_t>::max()) noexcept;
+        bool lifecycle, std::optional<TraversalSides> sides = {}) noexcept;
 
     std::size_t count() const noexcept { return count_; }
     using Sink = void (*)(void*, const TraversalObservation&) noexcept;
