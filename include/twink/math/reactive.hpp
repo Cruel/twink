@@ -133,7 +133,10 @@ struct ReactiveValues : ReactiveTraits<T> {
         if (step.length > budget) {
             const long double fraction = (budget / step.length) * step.divisor;
             for (std::size_t i = 0; i < Traits::size; ++i) {
-                candidate[i] = std::fma(step.direction[i] * fraction, step.scale, Traits::at(origin, i));
+                // Keep all three operands wide. Some libc++ versions route the
+                // mixed-type overload through double fma, losing range/precision.
+                candidate[i] = std::fma(step.direction[i] * fraction, step.scale,
+                                        static_cast<long double>(Traits::at(origin, i)));
             }
         }
 
