@@ -59,6 +59,27 @@ int main() {
         return 1;
     }
 
+    // The composition and local Marker crossing seam must link without Player.
+    twink::TimelineBuilder nested;
+    if (!nested.add(id, twink::Time::zero(), tween.value()) ||
+        !nested.add_marker(twink::Marker::with_payload(twink::Time::from_nanoseconds(10),
+                                                      twink::MarkerId::compact(8), 42))) {
+        return 1;
+    }
+    auto parallel = twink::TimelineBuilder::parallel({nested, nested});
+    if (!parallel || !parallel.value().set_blend(id, twink::BlendPolicy<double>::weighted())) return 1;
+    twink::TimelineBuilder composed;
+    if (!composed.add_group(twink::Time::from_nanoseconds(100), parallel.value())) return 1;
+    auto snapshot = composed.build();
+    if (!snapshot) return 1;
+    const auto h = snapshot.value().channel<double>(id);
+    if (!h) return 1;
+    const auto sample = snapshot.value().sample_channel(h.value(), twink::Time::from_nanoseconds(500000100));
+    twink::MarkerCrossings crossings(2);
+    if (!sample.is_present() || sample.value() != 5.0 ||
+        !snapshot.value().definition().marker_track().crossings(twink::Time::zero(), twink::Time::from_nanoseconds(110), crossings) ||
+        crossings.size() != 2 || !crossings.at(0)->payload<int>() || *crossings.at(0)->payload<int>() != 42) return 1;
+
     std::cout << "standalone_evaluation_consumer passed\n";
     return 0;
 }

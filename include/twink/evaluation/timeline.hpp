@@ -4,34 +4,18 @@
 #pragma once
 
 #include <optional>
-#include <string>
-#include <variant>
+#include <twink/evaluation/blend.hpp>
+#include <twink/evaluation/channel_id.hpp>
 
 #include <twink/evaluation/definition.hpp>
 
 namespace twink {
 
-// Caller-owned namespace of opaque names and compact IDs. Numeric IDs and
-// strings occupy distinct namespaces; no registry or application naming rules.
-class ChannelId {
-public:
-    static ChannelId named(std::string name) { return ChannelId(std::move(name)); }
-    static ChannelId compact(std::uint64_t id) noexcept { return ChannelId(id); }
-
-    bool operator==(const ChannelId& other) const noexcept { return value_ == other.value_; }
-    bool operator!=(const ChannelId& other) const noexcept { return !(*this == other); }
-    const std::string* name() const noexcept { return std::get_if<std::string>(&value_); }
-    const std::uint64_t* compact_id() const noexcept { return std::get_if<std::uint64_t>(&value_); }
-
-private:
-    explicit ChannelId(std::string name) : value_(std::move(name)) {}
-    explicit ChannelId(std::uint64_t id) noexcept : value_(id) {}
-    std::variant<std::string, std::uint64_t> value_;
-};
-
 enum class SegmentExtrapolation {
     Hold,
     NoContribution,
+    Definition, // Delegate post-extent sampling to the definition.
+    GroupDefault, // Transparent groups delegate; scoped groups hold.
 };
 
 struct TimelineChannel {
@@ -44,6 +28,24 @@ struct ScheduledSegment {
     Time offset;
     Duration duration;
     SegmentExtrapolation post;
+    ContributionOptions options{};
+};
+
+enum class CompositionKind { Placement, Sequence, Parallel, Stagger };
+class TimelineBuilder;
+
+struct ScheduledGroup {
+    Time offset;
+    Duration duration;
+    SegmentExtrapolation post;
+    ContributionOptions options;
+    std::shared_ptr<const TimelineBuilder> authored;
+};
+
+enum class AuthoredEntryKind { Segment, Group, Marker };
+struct AuthoredEntry {
+    AuthoredEntryKind kind;
+    std::size_t index;
 };
 
 // Immutable, shareable Timeline. The authored children retain insertion order;
@@ -65,6 +67,8 @@ public:
     const std::vector<TimelineChannel>& channels() const noexcept;
     const std::vector<ScheduledSegment>& children() const noexcept;
     std::optional<Duration> authored_duration() const noexcept;
+    const TimelineBuilder* authored() const noexcept;
+    const MarkerTrack& marker_track() const noexcept { return definition().marker_track(); }
 
     template <typename T>
     Result<ChannelHandle<T>> channel(const ChannelId& id) const noexcept {
@@ -105,6 +109,7 @@ private:
 
     struct Data {
         HeterogeneousDefinition definition;
+        std::shared_ptr<const TimelineBuilder> authored;
         std::optional<Duration> authored_duration;
         std::vector<TimelineChannel> channels;
         std::vector<ScheduledSegment> children;
@@ -117,10 +122,7 @@ private:
 
 // Mutable authoring draft. Each successful build creates a fresh immutable
 // layout; copies of that Timeline share it. Rebuilding never mutates snapshots.
-// Same-Channel intervals cannot overlap; nonzero segments may meet at a
-// boundary. An instant can follow an ending segment but cannot coincide with
-// another activation or fall inside another active interval. Explicit ordering
-// and Blend Policies are separate composition features.
+// Potentially overlapping writers require explicit ordering or a Blend Policy.
 class TimelineBuilder {
 public:
     template <typename T>
@@ -132,7 +134,7 @@ public:
 
     template <typename T>
     Result<void> add(ChannelId id, Time offset, TypedDefinition<T> definition,
-                     SegmentExtrapolation post = SegmentExtrapolation::Hold) {
+                     SegmentExtrapolation post = SegmentExtrapolation::Hold, ContributionOptions options = {}) {
         static_assert(std::is_same_v<T, std::decay_t<T>>, "Channel types must be unqualified value types.");
         if (!definition.valid()) {
             return Result<void>::err(ErrorCode::InvalidDefinition, "Cannot schedule an empty definition.");
@@ -142,28 +144,72 @@ public:
             return Result<void>::err(ErrorCode::AllocationFailed, "Failed to allocate Timeline child.");
         }
         return add_erased(std::move(id), offset,
-                          std::shared_ptr<const detail::ErasedChannelConcept>(raw), post);
+                          std::shared_ptr<const detail::ErasedChannelConcept>(raw), post, options);
     }
 
     // Accept any concrete typed Animation Definition satisfying the common
     // value_type, duration() and sample(Time) contract.
     template <typename Definition>
     Result<void> add(ChannelId id, Time offset, Definition definition,
-                     SegmentExtrapolation post = SegmentExtrapolation::Hold) {
+                     SegmentExtrapolation post = SegmentExtrapolation::Hold, ContributionOptions options = {}) {
         auto erased = TypedDefinition<typename Definition::value_type>::from(std::move(definition));
         if (!erased) {
             return Result<void>::err(erased.error());
         }
-        return add(std::move(id), offset, std::move(erased.value()), post);
+        return add(std::move(id), offset, std::move(erased.value()), post, options);
     }
 
+    // Group placement is transparent unless the child declares a Channel Blend Policy.
+    // Definition delegates to the children without adding a new terminal hold.
+    Result<void> add_group(Time offset, TimelineBuilder group,
+                           SegmentExtrapolation post = SegmentExtrapolation::GroupDefault,
+                           ContributionOptions options = {});
+    static Result<TimelineBuilder> sequence(std::vector<TimelineBuilder> children);
+    static Result<TimelineBuilder> parallel(std::vector<TimelineBuilder> children);
+    static Result<TimelineBuilder> stagger(Duration spacing, std::vector<TimelineBuilder> children);
+
+    template <typename T>
+    Result<void> set_blend(ChannelId id, BlendPolicy<T> policy) {
+        static_assert(std::is_same_v<T, std::decay_t<T>>, "Channel types must be unqualified value types.");
+        if (!policy.valid()) {
+            return Result<void>::err(ErrorCode::UnsupportedPolicy, "Invalid Blend Policy.");
+        }
+        auto index = ensure_channel(std::move(id), type_ops_of<T>());
+        if (!index) return Result<void>::err(index.error());
+        channels_[index.value()].blend = std::make_shared<detail::TypedBlendReducer<T>>(std::move(policy));
+        return Result<void>::ok();
+    }
+
+    Result<void> add_marker(Marker marker);
     void set_duration(std::optional<Duration> duration) noexcept { authored_duration_ = duration; }
+    std::optional<Duration> authored_duration() const noexcept { return authored_duration_; }
+    Result<Duration> resolved_duration() const noexcept;
+    CompositionKind composition_kind() const noexcept { return kind_; }
+    const std::vector<ScheduledGroup>& groups() const noexcept { return groups_; }
+    const std::vector<AuthoredEntry>& entries() const noexcept { return entries_; }
+    const std::vector<Marker>& authored_markers() const noexcept { return markers_; }
+    std::size_t channel_count() const noexcept { return channels_.size(); }
+    const TimelineChannel& channel_info(std::size_t index) const noexcept { return channels_[index].info; }
+    std::optional<BlendKind> blend_kind(std::size_t index) const noexcept {
+        return channels_[index].blend ? std::optional<BlendKind>(channels_[index].blend->kind()) : std::nullopt;
+    }
+    std::size_t child_count() const noexcept { return children_.size(); }
+    const ScheduledSegment& child_info(std::size_t index) const noexcept { return children_[index].info; }
+    template <typename T>
+    Result<TypedDefinition<T>> child_definition(std::size_t index) const noexcept {
+        static_assert(std::is_same_v<T, std::decay_t<T>>, "Channel types must be unqualified value types.");
+        if (index >= children_.size()) return Result<TypedDefinition<T>>::err(ErrorCode::InvalidHandle);
+        const auto& child = children_[index].definition;
+        if (child->type_ops().type_id != TypeId::of<T>()) return Result<TypedDefinition<T>>::err(ErrorCode::TypeMismatch);
+        return Result<TypedDefinition<T>>::ok(static_cast<const detail::TypedChannelAdapter<T>&>(*child).definition());
+    }
     Result<Timeline> build() const;
 
 private:
     struct DraftChannel {
         TimelineChannel info;
         const TypeOps* ops;
+        std::shared_ptr<const detail::BlendReducer> blend;
     };
 
     struct DraftChild {
@@ -174,11 +220,16 @@ private:
     Result<std::size_t> ensure_channel(ChannelId id, const TypeOps& ops);
     Result<void> add_erased(ChannelId id, Time offset,
                            std::shared_ptr<const detail::ErasedChannelConcept> definition,
-                           SegmentExtrapolation post);
+                           SegmentExtrapolation post, ContributionOptions options);
 
     std::optional<Duration> authored_duration_;
     std::vector<DraftChannel> channels_;
     std::vector<DraftChild> children_;
+    std::vector<ScheduledGroup> groups_;
+    std::vector<Marker> markers_;
+    std::vector<AuthoredEntry> entries_;
+    CompositionKind kind_ = CompositionKind::Placement;
+    std::size_t sequence_count_ = 0;
 };
 
 } // namespace twink

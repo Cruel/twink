@@ -64,6 +64,26 @@ int main() {
     require(buffer.read(h_optional).is_present() && buffer.read(h_optional).value() == 42,
             "optional 42 at end");
 
+    {
+        const auto id = twink::ChannelId::compact(91);
+        twink::TimelineBuilder child;
+        require(child.add(id, Time::zero(), fade).has_value(), "evaluation-only child");
+        require(child.add_marker(twink::Marker::with_payload(Time::zero(), twink::MarkerId::compact(7), 42)).has_value(),
+                "evaluation-only Marker");
+        auto parallel = twink::TimelineBuilder::parallel({child, child}).value();
+        require(parallel.set_blend(id, twink::BlendPolicy<double>::weighted()).has_value(), "evaluation-only blend");
+        twink::TimelineBuilder root;
+        require(root.add_group(Time::from_nanoseconds(1), parallel).has_value(), "evaluation-only composition");
+        auto timeline = root.build().value();
+        auto handle = timeline.channel<double>(id).value();
+        auto sample = timeline.sample_channel(handle, Time::from_nanoseconds(200000001));
+        require(sample.is_present(), "evaluation-only nested sample present");
+        require_near(sample.value(), 0.5, 1e-14, "evaluation-only weighted sample");
+        twink::MarkerCrossings markers(2);
+        require(timeline.definition().marker_track().crossings(Time::zero(), Time::from_nanoseconds(1), markers).has_value() &&
+                markers.size() == 2 && *markers.at(0)->payload<int>() == 42, "evaluation-only local Marker query");
+    }
+
     using namespace twink::evaluation;
     using twink_test::duration_ns;
     using twink_test::ns;

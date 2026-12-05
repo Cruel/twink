@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <twink/evaluation/sample.hpp>
+#include <twink/evaluation/marker.hpp>
 #include <twink/evaluation/tween.hpp>
 #include <twink/evaluation/type_id.hpp>
 #include <twink/math/config.hpp>
@@ -375,6 +376,11 @@ public:
     DefinitionMetadata metadata() const noexcept { return DefinitionMetadata{duration()}; }
     const OutputLayout& output_layout() const noexcept;
 
+    const MarkerTrack& marker_track() const noexcept {
+        static const MarkerTrack empty;
+        return data_ ? data_->markers : empty;
+    }
+
     // Evaluates all channels into a compatible reusable EvaluationBuffer with zero
     // library heap allocation. Invalidates previous sample state on every call; on
     // error destroys partial slots and leaves no slot readable as a current sample.
@@ -412,6 +418,7 @@ private:
     struct Data {
         Duration duration = Duration::zero();
         OutputLayout layout{};
+        MarkerTrack markers;
         std::vector<std::shared_ptr<const detail::ErasedChannelConcept>> channels{};
     };
 
