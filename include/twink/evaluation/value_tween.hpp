@@ -23,7 +23,15 @@ class ValueTween {
 public:
     using definition_type = Tween<T, Policy>;
 
-    explicit ValueTween(T initial) noexcept : value_(std::move(initial)) {}
+    // The supplied policy validates values written by create and snap.
+    // Each transition owns its own interpolation policy.
+    static Result<ValueTween> create(T initial, Policy value_policy = Policy{}) noexcept {
+        const auto valid = detail::validate_policy_value(value_policy, initial);
+        if (!valid) {
+            return Result<ValueTween>::err(valid.error());
+        }
+        return Result<ValueTween>::ok(ValueTween(std::move(initial), std::move(value_policy)));
+    }
 
     const T& value() const noexcept { return value_; }
     ValueTweenStatus status() const noexcept { return status_; }
@@ -107,15 +115,23 @@ public:
         return Result<void>::ok();
     }
 
-    // Sets an exact value and discards the retained definition.
-    void snap(T value) noexcept {
+    // Sets an exact value and discards the retained definition on success.
+    Result<void> snap(T value) noexcept {
+        const auto valid = detail::validate_policy_value(value_policy_, value);
+        if (!valid) {
+            return valid;
+        }
         value_ = std::move(value);
         transition_.reset();
         elapsed_ = Time::zero();
         status_ = ValueTweenStatus::Idle;
+        return Result<void>::ok();
     }
 
 private:
+    ValueTween(T initial, Policy value_policy) noexcept
+        : value_(std::move(initial)), value_policy_(std::move(value_policy)) {}
+
     Result<void> update_checked_delta(const Result<Duration>& delta) noexcept {
         if (delta) {
             return update(delta.value());
@@ -138,6 +154,7 @@ private:
     }
 
     T value_;
+    Policy value_policy_;
     std::optional<definition_type> transition_;
     Time elapsed_ = Time::zero();
     ValueTweenStatus status_ = ValueTweenStatus::Idle;

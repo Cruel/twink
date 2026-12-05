@@ -196,6 +196,70 @@ void test_restart_cancel_and_finish() {
             "forced Finish samples the endpoint in the effective direction, then emits Completed once");
 }
 
+void test_seek_from_all_player_states() {
+    for (const auto direction : {Direction::Forward, Direction::Reverse}) {
+        const auto start = direction == Direction::Forward ? 0 : 8;
+        const auto end = 8 - start;
+        auto player = Player<TypedDefinition<double>>::create(make_fade()).value();
+        Event events[2]{{EventKind::Cancelled}, {EventKind::Paused}};
+        const EventBuffer output{events, 2};
+        const auto expect_seek = [&](int tick, PlayerState state, Direction expected_direction) {
+            const auto previous_event = events[0];
+            const auto result = player.seek(ns(tick));
+            require(result && result.size() == 0 && player.state() == state &&
+                        player.position().phase == PlaybackPhase::Active &&
+                        player.position().local_time == ns(tick) && player.position().direction == expected_direction &&
+                        player.position().progress == tick / 8.0 && player.current_sample().value() == tick / 8.0 &&
+                        events[0].kind == previous_event.kind &&
+                        events[0].position.local_time == previous_event.position.local_time,
+                    "Seek commits the requested sample without emitting events");
+        };
+        const auto expect_idle_preview = [&](int tick) {
+            require(player.resume(output).size() == 0 && player.advance(ns(10), output).size() == 0 &&
+                        player.cancel(output).size() == 0 && player.finish(output).size() == 0 &&
+                        player.state() == PlayerState::Idle && player.position().local_time == ns(tick) &&
+                        player.current_sample().value() == tick / 8.0,
+                    "idle preview stays in place through lifecycle commands that require a traversal");
+        };
+
+        expect_seek(4, PlayerState::Idle, Direction::Forward);
+        expect_idle_preview(4);
+        require(player.set_rate(direction == Direction::Forward ? 0.5 : -0.5) &&
+                    player.play(output).size() == 1 && events[0].kind == EventKind::Started &&
+                    player.position().local_time == ns(start),
+                "Play starts a fresh traversal from the configured endpoint");
+        expect_seek(end, PlayerState::Playing, direction);
+        expect_seek(start, PlayerState::Playing, direction);
+        require(player.advance(ns(1), output).size() == 1 && player.pause(output).size() == 1,
+                "pause a traversal with fractional carry");
+        expect_seek(4, PlayerState::Paused, direction);
+        require(player.advance(ns(4), output).size() == 0 && player.position().local_time == ns(4) &&
+                    player.resume(output).size() == 1 && events[0].kind == EventKind::Resumed &&
+                    player.advance(ns(1), output).size() == 1 &&
+                    player.position().local_time == ns(direction == Direction::Forward ? 4 : 3),
+                "paused Seek resets carry and Resume advances from the previewed coordinate");
+
+        require(player.advance(ns(16), output).size() == 2 && player.state() == PlayerState::Completed &&
+                    player.position().local_time == ns(end) && player.position().phase == PlaybackPhase::Completed,
+                "advance commits a natural terminal sample");
+        expect_seek(4, PlayerState::Idle, direction);
+        expect_idle_preview(4);
+        require(player.restart(output).size() == 1 && events[0].kind == EventKind::Started &&
+                    player.position().local_time == ns(start) && player.cancel(output).size() == 1 &&
+                    player.state() == PlayerState::Cancelled,
+                "Restart begins a fresh traversal which may be cancelled");
+        expect_seek(4, PlayerState::Idle, direction);
+        expect_idle_preview(4);
+        expect_seek(0, PlayerState::Idle, direction);
+        expect_idle_preview(0);
+        expect_seek(8, PlayerState::Idle, direction);
+        expect_idle_preview(8);
+        require(player.play(output).size() == 1 && player.finish(output).size() == 1 &&
+                    events[0].completion == CompletionReason::Forced && player.position().local_time == ns(end),
+                "Play restores traversal and Finish settles in its configured direction");
+    }
+}
+
 void test_zero_duration_at_zero_rate() {
     const auto instant = TypedDefinition<int>::from(Tween<int, DiscreteInterpolation>::create(
         10, 20, Duration::zero()).value()).value();
@@ -326,6 +390,25 @@ void test_sample_transactions() {
                 player.current_sample().read(optional).is_absent() &&
                 events[0].position.local_time == ns(1),
             "heterogeneous endpoint error preserves all committed channels and publishes no event");
+
+    require(typed.cancel(output) && player.cancel(output), "cancel both definition shapes before seeking");
+    const auto failed_typed_seek = typed.seek(ns(2));
+    const auto failed_mixed_seek = player.seek(ns(2));
+    require(!failed_typed_seek && !failed_mixed_seek &&
+                failed_typed_seek.error() == ErrorCode::InvalidArgument &&
+                failed_mixed_seek.error() == ErrorCode::InvalidArgument &&
+                !typed.seek(ns(-1)) && !player.seek(ns(3)) &&
+                typed.state() == PlayerState::Cancelled && player.state() == PlayerState::Cancelled &&
+                typed.position().local_time == ns(1) && player.position().local_time == ns(1) &&
+                typed.position().progress == 0.5 && player.position().progress == 0.5 &&
+                typed.current_sample().is_absent() && player.current_sample().read(optional).is_absent() &&
+                player.current_sample().read(strength).value() == 0.5 && events[0].kind == EventKind::Cancelled,
+            "failed terminal Seek preserves committed position, samples and cancellation in both shapes");
+    require(player.seek(ns(0)).size() == 0 && player.state() == PlayerState::Idle &&
+                player.position().phase == PlaybackPhase::Active && player.position().progress == 0.0 &&
+                player.current_sample().read(optional).value() == 42 &&
+                !player.current_sample().read(visible).value() && events[0].kind == EventKind::Cancelled,
+            "successful heterogeneous terminal Seek publishes a complete idle preview silently");
 }
 
 } // namespace
@@ -410,6 +493,7 @@ int main() {
     test_independent_players_pause_and_seek();
     test_stationary_update_during_delay();
     test_restart_cancel_and_finish();
+    test_seek_from_all_player_states();
     test_zero_duration_at_zero_rate();
     test_partitioning_and_checked_arithmetic();
 

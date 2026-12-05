@@ -102,6 +102,9 @@ Result<PlayerUpdate> PlayerTransport::seek(Time local_time) noexcept {
     const auto scaled = orientation_ == Direction::Forward ? local + policy_.initial_delay.nanoseconds()
                                                             : local - policy_.span().value().nanoseconds();
     coordinate_ = {Time::from_nanoseconds(scaled), 0};
+    if (!has_traversal()) {
+        state_ = PlayerState::Idle;
+    }
     map_position(false);
     return Result<PlayerUpdate>::ok({{}, 0, true});
 }

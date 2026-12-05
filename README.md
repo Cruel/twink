@@ -69,7 +69,7 @@ See [examples/procedural.cpp](examples/procedural.cpp) for a runnable example li
 
 int main() {
     using namespace std::chrono_literals;
-    twink::ValueTween<double> opacity(0.0);
+    auto opacity = twink::ValueTween<double>::create(0.0).value();
     if (!opacity.retarget(1.0, 500ms, twink::EasingPreset::SineInOut) ||
         !opacity.update(250ms) ||
         !opacity.retarget(0.0, 150ms) ||
@@ -80,10 +80,20 @@ int main() {
 }
 ```
 
-- `start(definition)` starts a validated `Tween<T, Policy>` at its source. `retarget(to, duration, easing, policy)` starts from the current value with the supplied easing and policy, which default to linear easing and a default-constructed policy. Sample a specified transition at any signed local time with `definition.sample(time)`.
+- `ValueTween<T, Policy>::create(initial, value_policy)` returns a checked result. The controller retains the optional policy argument for validating standalone values during `create` and `snap`. The supplied policy defaults to `Policy{}`. `start(definition)` starts a validated `Tween<T, Policy>` at its source. `retarget(to, duration, easing, policy)` starts from the current value with the supplied easing and transition policy, which default to linear easing and a default-constructed policy. Sample a specified transition at any signed local time with `definition.sample(time)`.
 - `update(delta)` accepts a canonical `Duration`, a nonnegative `Time`, or a chrono duration. Chrono input rounds toward zero to signed 64-bit nanoseconds. Negative and nonfinite deltas, conversion or elapsed-time overflow, and sampling errors leave state unchanged. A representable update at or past the endpoint completes at the exact destination.
-- A nonzero transition starts active at progress `0`. Progress reports the raw elapsed fraction in `[0, 1]` even when easing overshoots. A zero-duration transition immediately completes at the destination with progress `1`. `cancel()` holds the current value and progress with cancelled status. `restart()` reuses the retained definition, including after cancellation or completion. `snap(value)` sets the exact value, clears the definition, and returns to idle with progress `1`. Restart fails while idle.
+- A nonzero transition starts active at progress `0`. Progress reports the raw elapsed fraction in `[0, 1]` even when easing overshoots. A zero-duration transition immediately completes at the destination with progress `1`. `cancel()` holds the current value and progress with cancelled status. `restart()` reuses the retained definition, including after cancellation or completion. `snap(value)` returns `Result<void>`. On success it sets the exact value, clears the definition, and returns to idle with progress `1`. A failed Snap leaves the controller and its retained transition intact. Restart fails while idle.
 - The controller owns its current value and retained definition by value. The definition stores the interpolation policy and easing by value. A custom easing is a nonthrowing function pointer. Consumer code keeps any referenced policy data and function code valid for the lifetime of the definitions that use them. Value and policy operations must be nonthrowing, and pure sampling requires deterministic policies.
+
+### Authored value validation
+
+Built-in scalar and array values must be finite. A custom policy can supply `Result<void> validate(const T&) const noexcept` for per-value constraints. Keyframe builders call it for every authored key, including Step and single-key tracks. `Tween` creation applies it to both endpoints. Value Tween creation and Snap use it for their standalone values. A validation-only policy can omit `interpolate` for discrete tracks. Types without individual value constraints can omit the unary hook.
+
+The optional `validate(const T& from, const T& to)` hook checks pairs presented to the interpolation policy. Existing pair hooks still run for those pairs. Policies with per-value constraints in a pair hook should put them in the unary hook so they also apply to isolated values. Pair hooks can express relationships between distinct endpoints.
+
+## Player scrubbing
+
+`seek(local_time)` silently samples the requested time and clears fractional carry. Playing and paused Players keep their lifecycle state. Seeking an idle, completed, or cancelled Player gives an idle preview at the selected time. Its mapped phase is `Active` even at an endpoint because Seek selects a sample within the playback interval. Resume, Advance, Cancel, and Finish leave an idle preview in place. Play or Restart starts a fresh traversal from the endpoint selected by the configured rate. Invalid times and sample errors preserve the prior playhead, lifecycle state, and sample.
 
 ## Reactive motion
 
@@ -121,6 +131,8 @@ When `TWINK_STRICT=ON`:
 - Unsupported toolchains fail CMake configuration with a diagnostic rather than silently ignoring `TWINK_STRICT=ON`.
 - Resolved per-target flags are generated per configuration to `<build>/twink_strict_flags_<Config>.txt` (compatible with both single-config and multi-config generators such as Ninja Multi-Config and Visual Studio; actual invocations can also be verified via `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`), while compile-time/runtime witnesses (`twink::BuildConfig`, `twink::math_build_info()`, `twink::evaluation_build_info()`, `twink::twink_build_info()`) verify that the compiler actually disabled RTTI and exceptions under exact C++17.
 - Independently configured consumers linking an installed Twink package must enforce and verify strict flags in their own CMake build (see [tests/standalone_consumer/CMakeLists.txt](tests/standalone_consumer/CMakeLists.txt)); linking an exported target alone does not enforce consumer compiler flags.
+
+For the Keyframe lookup regression witness on Linux, CMake automatically registers `twink_keyframe_lookup_witness` with CTest when `TWINK_BUILD_TESTS=ON` and Valgrind with `<valgrind/callgrind.h>` is installed; you can also run `bash tests/keyframe_lookup_witness.sh /path/to/build` against a static strict build. The witness counts instructions and verifies zero heap allocations across 2,048 nonsequential interior samples at 1,024 and 131,072 keys, measuring only prepared sampling and checking relative instruction growth.
 
 ## CMake Consumption
 

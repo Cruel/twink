@@ -50,6 +50,9 @@ class KeyframeTrackBuilder;
 // An immutable snapshot of an authored track. Copies share the prepared data.
 // Value copies and policy operations must be nonthrowing. Policy (or code reached
 // by an easing function) must be deterministic for deterministic sampling.
+// An optional Result<void> Policy::validate(const T&) const noexcept checks
+// every authored value. Pair validation is reserved for edges the policy
+// interpolates. A validator can omit interpolate for Step-only tracks.
 template <typename T, typename Policy = LinearInterpolation>
 class KeyframeTrack {
 public:
@@ -217,10 +220,9 @@ public:
                 (key.segment != KeyframeSegment::Linear && key.segment != KeyframeSegment::Step)) {
                 return Result<Track>::err(ErrorCode::InvalidArgument, "Invalid outgoing key segment or easing.");
             }
-            if constexpr (is_linear_interpolable_v<T>) {
-                if (!LinearTraits<T>::is_valid(key.value)) {
-                    return Result<Track>::err(ErrorCode::NonFiniteValue, "Invalid authored key value.");
-                }
+            const auto valid_value = detail::validate_policy_value(policy_, key.value);
+            if (!valid_value) {
+                return Result<Track>::err(valid_value.error());
             }
             if (index != 0 && uses_linear_pair(index)) {
                 const auto valid = validate_linear_pair(keys_[index - 1], key);
@@ -267,7 +269,7 @@ private:
             return Result<void>::err(ErrorCode::UnsupportedPolicy,
                                      "DiscreteInterpolation cannot act as a continuous segment policy.");
         }
-        return detail::validate_policy_endpoints(policy_, from.value, to.value);
+        return detail::validate_policy_pair(policy_, from.value, to.value);
     }
 
     std::vector<Keyframe<T>> keys_;

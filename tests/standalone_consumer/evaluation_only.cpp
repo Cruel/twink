@@ -28,7 +28,7 @@ int main() {
         return 1;
     }
 
-    twink::ValueTween<double> fade(0.0);
+    auto fade = twink::ValueTween<double>::create(0.0).value();
     fade.start(tween.value());
     if (!fade.update(std::chrono::milliseconds(500)) || fade.value() != 5.0 ||
         !fade.retarget(15.0, std::chrono::milliseconds(250)) || fade.value() != 5.0 || fade.progress() != 0.0) {

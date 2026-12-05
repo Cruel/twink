@@ -4,6 +4,7 @@ project(twink VERSION 0.2.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
+include(CheckIncludeFileCXX)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/TwinkStrict.cmake)
 
 option(TWINK_STRICT "Enforce strict C++17 (no extensions), no-RTTI, and no-exceptions settings" OFF)
@@ -116,6 +117,23 @@ if(TWINK_BUILD_TESTS)
     twink_apply_strict_settings(twink_keyframe_tests)
     add_test(NAME twink_keyframe_tests COMMAND twink_keyframe_tests)
 
+    if(NOT EMSCRIPTEN AND UNIX AND NOT APPLE)
+        find_program(TWINK_VALGRIND_EXECUTABLE valgrind)
+        find_program(TWINK_BASH_EXECUTABLE bash)
+        check_include_file_cxx("valgrind/callgrind.h" TWINK_HAVE_CALLGRIND_H)
+        if(TWINK_VALGRIND_EXECUTABLE AND TWINK_BASH_EXECUTABLE AND TWINK_HAVE_CALLGRIND_H)
+            add_executable(twink_keyframe_lookup_witness tests/keyframe_lookup_witness.cpp)
+            target_link_libraries(twink_keyframe_lookup_witness PRIVATE twink::evaluation)
+            twink_apply_warnings(twink_keyframe_lookup_witness)
+            twink_apply_strict_settings(twink_keyframe_lookup_witness)
+            add_test(
+                NAME twink_keyframe_lookup_witness
+                COMMAND "${TWINK_BASH_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/keyframe_lookup_witness.sh"
+                    --binary "$<TARGET_FILE:twink_keyframe_lookup_witness>"
+            )
+        endif()
+    endif()
+
     add_executable(twink_math_consumer tests/consumers/math_consumer.cpp)
     target_link_libraries(twink_math_consumer PRIVATE twink::math)
     twink_apply_warnings(twink_math_consumer)
@@ -168,6 +186,7 @@ twink_record_strict_report(
     twink_procedural_tests
     twink_value_tween_tests
     twink_keyframe_tests
+    twink_keyframe_lookup_witness
     twink_math_consumer
     twink_evaluation_consumer
     twink_full_consumer

@@ -92,7 +92,7 @@ struct NoAllocations {
 };
 
 void test_sine_fade() {
-    ValueTween<double> opacity(0.25);
+    auto opacity = ValueTween<double>::create(0.25).value();
     const NoAllocations no_allocations;
     require(opacity.value() == 0.25 && opacity.progress() == 1.0 &&
                 opacity.status() == ValueTweenStatus::Idle && !opacity.active() && !opacity.completed(),
@@ -117,7 +117,7 @@ void test_sine_fade() {
 }
 
 void test_interrupt_and_restart() {
-    ValueTween<double> value(0.0);
+    auto value = ValueTween<double>::create(0.0).value();
     const NoAllocations no_allocations;
     require(value.retarget(8.0, 100ms).has_value(), "retarget starts from an idle value");
     require(value.update(Duration::from_chrono(25ms).value()).has_value(), "advance first transition");
@@ -147,7 +147,7 @@ void test_interrupt_and_restart() {
 
     require(value.restart().has_value() && value.value() == 2.0 && value.active(),
             "completed transition can restart");
-    value.snap(5.0);
+    require(value.snap(5.0).has_value(), "valid Snap clears the transition");
     value.cancel();
     require(value.update(Duration::max()).has_value(), "idle tween ignores a valid delta");
     require(value.value() == 5.0 && value.progress() == 1.0 &&
@@ -168,8 +168,41 @@ void require_error(const Result<void>& result, ErrorCode expected, const char* m
     require(!result && result.error() == expected, message);
 }
 
+void test_nonfinite_values_cannot_replace_state() {
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto infinity = std::numeric_limits<double>::infinity();
+    require(ValueTween<double>::create(nan).error() == ErrorCode::NonFiniteValue, "reject initial NaN");
+    require(ValueTween<double>::create(infinity).error() == ErrorCode::NonFiniteValue, "reject initial infinity");
+    require(ValueTween<double>::create(-infinity).error() == ErrorCode::NonFiniteValue, "reject initial -infinity");
+
+    auto value = ValueTween<double>::create(2.0).value();
+    const NoAllocations no_allocations;
+    const auto check_snap = [&](ValueTweenStatus status, double expected_value, double expected_progress) {
+        for (double invalid : {nan, infinity, -infinity}) {
+            require_error(value.snap(invalid), ErrorCode::NonFiniteValue, "reject a nonfinite Snap");
+            require(value.status() == status && value.value() == expected_value &&
+                        value.progress() == expected_progress,
+                    "rejected Snap preserves status, value and progress");
+        }
+    };
+    check_snap(ValueTweenStatus::Idle, 2.0, 1.0);
+    require(!value.restart(), "invalid idle Snap does not install a transition");
+    require(value.retarget(10.0, 100ms) && value.update(25ms), "start and update the transition");
+    check_snap(ValueTweenStatus::Active, 4.0, 0.25);
+    require(value.update(25ms) && value.value() == 6.0 && value.progress() == 0.5,
+            "rejected active Snap preserves elapsed time and transition");
+    value.cancel();
+    check_snap(ValueTweenStatus::Cancelled, 6.0, 0.5);
+    require(value.restart() && value.update(100ms), "rejected cancelled Snap preserves restart");
+    check_snap(ValueTweenStatus::Completed, 10.0, 1.0);
+    require(value.restart() && value.value() == 2.0, "rejected completed Snap preserves restart");
+    require(value.snap(5.0) && value.status() == ValueTweenStatus::Idle && value.value() == 5.0 &&
+                value.progress() == 1.0 && !value.restart(),
+            "valid Snap installs the value and clears the retained transition");
+}
+
 void test_invalid_operations_preserve_transition() {
-    ValueTween<double> value(2.0);
+    auto value = ValueTween<double>::create(2.0).value();
     const NoAllocations no_allocations;
     require_error(value.update(-1ns), ErrorCode::NegativeDelta, "validate deltas even when idle");
     require(value.retarget(10.0, 100ms).has_value(), "start transition for invalid-operation test");
@@ -220,8 +253,8 @@ void test_invalid_operations_preserve_transition() {
 }
 
 void test_arbitrary_time_sampling_and_partitioned_updates() {
-    ValueTween<double> one_step(0.0);
-    ValueTween<double> three_steps(0.0);
+    auto one_step = ValueTween<double>::create(0.0).value();
+    auto three_steps = ValueTween<double>::create(0.0).value();
     const NoAllocations no_allocations;
     const auto definition = Tween<double>::create(0.0, 16.0, 500ms, EasingPreset::QuadIn).value();
     one_step.start(definition);
@@ -260,6 +293,12 @@ struct PointInterpolation {
     explicit PointInterpolation(double scale) noexcept : scale(scale) {}
     PointInterpolation(PointInterpolation&&) noexcept = default;
 
+    Result<void> validate(const Point& point) const noexcept {
+        return point.x >= 0 && point.x <= 10 * scale
+            ? Result<void>::ok()
+            : Result<void>::err(ErrorCode::InvalidArgument, "Point x is outside the policy's range.");
+    }
+
     Point interpolate(const Point& from, const Point& to, double progress) const noexcept {
         return Point{from.x + (to.x - from.x) * progress * scale,
                      from.y + (to.y - from.y) * progress * scale};
@@ -269,7 +308,10 @@ struct PointInterpolation {
 };
 
 void test_custom_interpolation_and_overshooting_ease() {
-    ValueTween<Point, PointInterpolation> value(Point{1.0, 2.0});
+    require(ValueTween<Point, PointInterpolation>::create({11.0, 2.0}, PointInterpolation(1.0)).error() ==
+                ErrorCode::InvalidArgument,
+            "custom validation rejects an initial value");
+    auto value = ValueTween<Point, PointInterpolation>::create({1.0, 2.0}, PointInterpolation(1.0)).value();
     const auto overshoot = Easing::from_function([](double progress) noexcept { return 3.0 * progress; }).value();
     {
         PointInterpolation policy(2.0);
@@ -278,6 +320,7 @@ void test_custom_interpolation_and_overshooting_ease() {
         policy.scale = 100.0;
     }
     require(value.update(50ms).has_value(), "advance using the retained policy");
+    require_error(value.snap({11.0, 2.0}), ErrorCode::InvalidArgument, "Snap uses the retained value policy");
     require(value.value().x == 7.0 && value.value().y == 14.0 && value.progress() == 0.5 && value.active(),
             "custom value overshoots while raw progress remains bounded");
     require(value.update(50ms).has_value(), "complete the custom transition");
@@ -288,6 +331,7 @@ void test_custom_interpolation_and_overshooting_ease() {
 } // namespace
 
 int main() {
+    test_nonfinite_values_cannot_replace_state();
     test_sine_fade();
     test_interrupt_and_restart();
     test_invalid_operations_preserve_transition();

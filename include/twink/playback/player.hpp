@@ -146,8 +146,12 @@ public:
         return apply(output, [](auto& next) { return next.resume(); });
     }
 
-    // Relocates the playhead within the definition and clears fractional carry.
-    // The playback state is preserved.
+    // Silently relocates the playhead and clears fractional carry on success.
+    // Playing and paused traversals retain their state. Idle, completed and
+    // cancelled Players become idle previews. The mapped phase is Active
+    // at the sought time, including endpoints. Play or Restart from idle
+    // starts a new traversal using the configured rate.
+    // An invalid time or failed sample preserves the committed state.
     EventBatch seek(Time local_time) noexcept {
         return apply({}, [local_time](auto& next) { return next.seek(local_time); });
     }

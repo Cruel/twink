@@ -293,8 +293,8 @@ struct Amount {
 struct AmountInterpolation {
     double extra;
 
-    Result<void> validate(const Amount& from, const Amount& to) const noexcept {
-        if (from.units < 0.0 || to.units < 0.0) {
+    Result<void> validate(const Amount& value) const noexcept {
+        if (value.units < 0.0) {
             return Result<void>::err(ErrorCode::InvalidArgument, "Amounts must be nonnegative.");
         }
         return Result<void>::ok();
@@ -304,6 +304,53 @@ struct AmountInterpolation {
         return Result<Amount>::ok(Amount(lerp(from.units, to.units, progress) + extra));
     }
 };
+
+struct AmountValidation {
+    Result<void> validate(const Amount& value) const noexcept {
+        return AmountInterpolation{0}.validate(value);
+    }
+};
+
+struct IncreasingAmounts {
+    Result<void> validate(const Amount& from, const Amount& to) const noexcept {
+        return from.units < to.units
+            ? Result<void>::ok()
+            : Result<void>::err(ErrorCode::InvalidArgument, "Endpoints must increase.");
+    }
+
+    Amount interpolate(const Amount& from, const Amount& to, double progress) const noexcept {
+        return Amount(lerp(from.units, to.units, progress));
+    }
+};
+
+void test_custom_values_are_validated_independent_of_segments() {
+    const auto step = KeyframeSegment::Step;
+    KeyframeTrackBuilder<Amount, AmountInterpolation> mixed(AmountInterpolation{0});
+    mixed.keys() = {{ns(0), Amount(0)}, {ns(2), Amount(1), step}, {ns(4), Amount(-1)}};
+    require_error(mixed.build(), ErrorCode::InvalidArgument, "mixed track rejects an invalid discrete key");
+
+    KeyframeTrackBuilder<Amount, AmountValidation> discrete;
+    discrete.keys() = {{ns(0), Amount(-1), step}};
+    require_error(discrete.build(), ErrorCode::InvalidArgument, "single custom key is validated");
+    discrete.keys().push_back({ns(2), Amount(1), step});
+    require_error(discrete.build(), ErrorCode::InvalidArgument, "step-only custom keys are validated");
+    discrete.keys().front().value = Amount(0);
+    const auto track = discrete.build();
+    require(track.has_value() && track.value().sample(ns(1)).value().units == 0,
+            "validation-only policy supports prepared Step samples");
+    discrete.keys().front().segment = KeyframeSegment::Linear;
+    require_error(discrete.build(), ErrorCode::UnsupportedPolicy, "validation alone cannot interpolate");
+    require_error(Tween<Amount, AmountValidation>::create(Amount(-1), Amount(1), Duration::from_nanoseconds(1).value()),
+                  ErrorCode::UnsupportedPolicy, "validation-only policy is rejected for Tween interpolation");
+
+    KeyframeTrackBuilder<Amount, IncreasingAmounts> pair_policy;
+    pair_policy.keys() = {{ns(0), Amount(2), step}, {ns(2), Amount(1)}, {ns(4), Amount(3)}};
+    const auto valid_pairs = pair_policy.build();
+    require(valid_pairs.has_value() && valid_pairs.value().sample(ns(3)).value().units == 2,
+            "pair-only validation checks interpolation pairs without inventing pairs for Step keys");
+    pair_policy.keys().back().value = Amount(0);
+    require_error(pair_policy.build(), ErrorCode::InvalidArgument, "pair validation still rejects invalid pairs");
+}
 
 double overshooting_ease(double) noexcept { return 1.25; }
 double invalid_ease(double) noexcept { return std::numeric_limits<double>::quiet_NaN(); }
@@ -325,6 +372,10 @@ void test_custom_policy_and_easing() {
             "custom interpolation receives unclamped eased progress and owns policy state");
     const auto endpoint = track.sample(ns(8));
     require(endpoint.is_present() && endpoint.value().units == 30.0, "exact key bypasses custom policy");
+    builder.set_extrapolation(KeyframeExtrapolation::Hold, KeyframeExtrapolation::Linear);
+    const auto extension = builder.build().value().sample(ns(12));
+    require(extension.is_present() && extension.value().units == 42.0,
+            "custom linear extrapolation uses the interpolation policy with raw progress");
     builder.keys()[1].value = Amount(-1.0);
     require_error(builder.build(), ErrorCode::InvalidArgument, "custom policy rejects invalid endpoint");
 
@@ -439,6 +490,7 @@ int main() {
     test_linear_extension_and_successful_absence();
     test_zero_duration_and_signed_limits();
     test_custom_policy_and_easing();
+    test_custom_values_are_validated_independent_of_segments();
     test_shared_definition_preserves_authored_duration();
     test_prepared_scalar_and_array_sampling_does_not_allocate();
 #if defined(TWINK_TEST_CONCURRENT_SAMPLING)

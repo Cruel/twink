@@ -189,10 +189,17 @@ struct DiscreteInterpolation {
 namespace detail {
 
 template <typename Policy, typename T, typename = void>
-struct HasValidate : std::false_type {};
+struct HasValueValidation : std::false_type {};
 
 template <typename Policy, typename T>
-struct HasValidate<
+struct HasValueValidation<Policy, T, std::void_t<decltype(
+    std::declval<const Policy&>().validate(std::declval<const T&>()))>> : std::true_type {};
+
+template <typename Policy, typename T, typename = void>
+struct HasPairValidation : std::false_type {};
+
+template <typename Policy, typename T>
+struct HasPairValidation<
     Policy,
     T,
     std::void_t<decltype(std::declval<const Policy&>().validate(std::declval<const T&>(),
@@ -206,27 +213,59 @@ template <typename Policy, typename T>
 struct HasSupports<Policy, T, std::void_t<decltype(Policy::template supports<T>())>>
     : std::true_type {};
 
+template <typename Policy, typename T, typename = void>
+struct HasInterpolation : std::false_type {};
+
+template <typename Policy, typename T>
+struct HasInterpolation<Policy, T, std::void_t<decltype(std::declval<const Policy&>().interpolate(
+    std::declval<const T&>(), std::declval<const T&>(), 0.0))>> : std::true_type {};
+
 template <typename Policy, typename T>
 constexpr bool policy_supports_type() noexcept {
     if constexpr (HasSupports<Policy, T>::value) {
-        return Policy::template supports<T>();
+        return Policy::template supports<T>() && HasInterpolation<Policy, T>::value;
     } else {
-        return true;
+        return HasInterpolation<Policy, T>::value;
+    }
+}
+
+template <typename Policy, typename T>
+Result<void> validate_policy_value(const Policy& policy, const T& value) noexcept {
+    if constexpr (is_linear_interpolable_v<T>) {
+        if (!LinearTraits<T>::is_valid(value)) {
+            return Result<void>::err(ErrorCode::NonFiniteValue, "Invalid animation value.");
+        }
+    }
+    if constexpr (HasValueValidation<Policy, T>::value) {
+        return policy.validate(value);
+    }
+    return Result<void>::ok();
+}
+
+template <typename Policy, typename T>
+Result<void> validate_policy_pair(const Policy& policy, const T& from, const T& to) noexcept {
+    if constexpr (!policy_supports_type<Policy, T>()) {
+        return Result<void>::err(ErrorCode::UnsupportedPolicy,
+                                 "Interpolation policy does not support this value type.");
+    } else if constexpr (HasPairValidation<Policy, T>::value) {
+        return policy.validate(from, to);
+    } else {
+        return Result<void>::ok();
     }
 }
 
 template <typename Policy, typename T>
 Result<void> validate_policy_endpoints(const Policy& policy, const T& from, const T& to) noexcept {
-    if constexpr (HasSupports<Policy, T>::value) {
-        if (!Policy::template supports<T>()) {
-            return Result<void>::err(ErrorCode::UnsupportedPolicy,
-                                     "Interpolation policy does not support this value type.");
-        }
-    }
-    if constexpr (HasValidate<Policy, T>::value) {
-        return policy.validate(from, to);
+    if constexpr (!policy_supports_type<Policy, T>()) {
+        return Result<void>::err(ErrorCode::UnsupportedPolicy,
+                                 "Interpolation policy does not support this value type.");
     } else {
-        return Result<void>::ok();
+        const auto source = validate_policy_value(policy, from);
+        if (!source) {
+            return source;
+        }
+        const auto destination = validate_policy_value(policy, to);
+        return destination ? validate_policy_pair(policy, from, to) : destination;
     }
 }
 
