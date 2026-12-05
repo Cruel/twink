@@ -31,6 +31,19 @@ int main() {
         return 1;
     }
 
+    double bound = 0.;
+    twink::Manager manager;
+    twink::ManagedEvent managed_events[2]{};
+    const twink::ManagedEventBuffer managed_output{managed_events, 2};
+    const auto registration = twink::animate(bound).to(1.).over(duration).add(manager);
+    if (!registration || !manager.play(registration.value(), managed_output) ||
+        manager.update(duration.as_time(), managed_output).size() != 2 || bound != 1. ||
+        manager.status(registration.value()).value() != twink::PlayerState::Completed ||
+        !manager.release(registration.value()) || manager.status(registration.value())) {
+        std::cerr << "Standalone Manager did not apply and retain the terminal sample.\n";
+        return 1;
+    }
+
     std::cout << "standalone_full_consumer passed\n";
     return 0;
 }

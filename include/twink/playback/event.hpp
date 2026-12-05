@@ -41,6 +41,7 @@ public:
 
 private:
     template <typename> friend class Player;
+    friend class Manager;
 
     explicit EventBatch(std::size_t count, Error error = {}) noexcept
         : count_(count), error_(error) {}

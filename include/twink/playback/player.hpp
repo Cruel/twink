@@ -13,6 +13,7 @@
 #include <twink/playback/detail/player_transport.hpp>
 
 namespace twink {
+class Manager;
 namespace detail {
 
 template <typename Definition>
@@ -32,14 +33,20 @@ public:
         return empty;
     }
 
-    Result<void> evaluate(Time time) noexcept {
+    Result<void> stage(Time time) noexcept {
         auto sample = definition_.sample(time);
         if (sample.is_error()) {
             return Result<void>::err(sample.error());
         }
-        current_.emplace(std::move(sample));
+        scratch_.emplace(std::move(sample));
         return Result<void>::ok();
     }
+
+    void commit() noexcept {
+        current_.emplace(std::move(*scratch_));
+        scratch_.reset();
+    }
+    void discard() noexcept { scratch_.reset(); }
 
 private:
     explicit PlayerSamples(TypedDefinition<T> definition) noexcept : definition_(std::move(definition)) {
@@ -47,7 +54,7 @@ private:
     }
 
     TypedDefinition<T> definition_;
-    std::optional<Sample<T>> current_;
+    std::optional<Sample<T>> current_, scratch_;
 };
 
 template <>
@@ -70,14 +77,12 @@ public:
     const EvaluationBuffer& current() const noexcept { return current_; }
     const MarkerTrack& markers() const noexcept { return definition_.marker_track(); }
 
-    Result<void> evaluate(Time time) noexcept {
-        const auto result = definition_.evaluate(time, scratch_);
-        if (result) {
-            std::swap(current_, scratch_);
-            scratch_.clear();
-        }
-        return result;
+    Result<void> stage(Time time) noexcept { return definition_.evaluate(time, scratch_); }
+    void commit() noexcept {
+        std::swap(current_, scratch_);
+        scratch_.clear();
     }
+    void discard() noexcept { scratch_.clear(); }
 
 private:
     PlayerSamples(HeterogeneousDefinition definition, EvaluationBuffer current, EvaluationBuffer scratch) noexcept
@@ -222,19 +227,26 @@ private:
     Player(detail::PlayerSamples<Definition> samples, evaluation::PlaybackPolicy policy)
         : samples_(std::move(samples)), transport_(policy) {}
 
+    friend class Manager;
+
+    struct Prepared {
+        detail::PlayerTransport next;
+        detail::PlayerUpdate update;
+        std::optional<evaluation::detail::TraversalPlan> traversal;
+    };
+
+    // Manager stages every affected Player before committing any of them.
+    // Preparation counts the traversal; staging uses reusable sample storage only
+    // after the entire operation has enough Event capacity.
     template <typename Operation>
-    EventBatch apply(EventBuffer output, Operation operation) noexcept {
+    EventBatch prepare(Operation operation, std::size_t capacity) noexcept {
+        discard_prepared();
         if (!definition().valid()) {
             return EventBatch(0, {ErrorCode::InvalidDefinition, "Player requires a valid definition."});
         }
-        if (output.capacity != 0 && output.data == nullptr) {
-            return EventBatch(0, {ErrorCode::InvalidArgument, "Event storage must hold the supplied capacity."});
-        }
         auto next = transport_;
         const auto result = operation(next);
-        if (!result) {
-            return EventBatch(0, result.error());
-        }
+        if (!result) return EventBatch(0, result.error());
         const auto& update = result.value();
         using evaluation::detail::TraversalPlan;
         std::optional<TraversalPlan> traversal;
@@ -248,40 +260,74 @@ private:
             count += prepared.value().count();
             traversal.emplace(std::move(prepared).value());
         }
-        if (count > output.capacity) {
+        if (count > capacity)
             return EventBatch(count, {ErrorCode::EventCapacityExceeded, "Event storage is too small."});
-        }
-        if (update.evaluate) {
-            const auto evaluated = samples_.evaluate(next.position().local_time);
-            if (!evaluated) return EventBatch(0, evaluated.error());
-        }
-        transport_ = next;
-        auto* destination = output.data;
+        prepared_.emplace(Prepared{next, update, std::move(traversal)});
+        return EventBatch(count);
+    }
+
+    Result<void> stage_prepared() noexcept {
+        if (!prepared_evaluates()) return Result<void>::ok();
+        return samples_.stage(prepared_->next.position().local_time);
+    }
+
+    void discard_prepared() noexcept {
+        if (prepared_ && prepared_->update.evaluate) samples_.discard();
+        prepared_.reset();
+    }
+
+    bool prepared_evaluates() const noexcept { return prepared_->update.evaluate; }
+
+    void commit_prepared() noexcept {
+        if (prepared_evaluates()) samples_.commit();
+        transport_ = prepared_->next;
+    }
+
+    template <typename Sink>
+    void emit_prepared(Sink sink) noexcept {
+        const auto& next = prepared_->next;
+        const auto& update = prepared_->update;
         const auto append_lifecycle = [&] {
-            if (update.count != 0) {
-                std::copy_n(update.events.begin(), update.count, destination);
-                for (std::size_t i = 0; i < update.count; ++i)
-                    destination[i].coordinate = next.coordinate();
-                destination += update.count;
+            for (std::size_t i = 0; i < update.count; ++i) {
+                auto event = update.events[i];
+                event.coordinate = next.coordinate();
+                sink(event);
             }
         };
         if (update.events_first) append_lifecycle();
-        if (traversal) {
-            traversal->emit(&destination, [](void* context, const evaluation::detail::TraversalObservation& item) noexcept {
-                auto& dest = *static_cast<Event**>(context);
+        if (prepared_->traversal) {
+            prepared_->traversal->emit(&sink, [](void* context, const evaluation::detail::TraversalObservation& item) noexcept {
                 using evaluation::detail::TraversalKind;
                 const auto kind = item.kind == TraversalKind::Marker ? EventKind::Marker
                     : item.kind == TraversalKind::Repeated ? EventKind::Repeated : EventKind::Reversed;
-                *dest++ = {kind, item.crossing.position, CompletionReason::None, item.crossing.marker,
-                           {item.crossing.transport_time, 0}};
+                (*static_cast<Sink*>(context))({kind, item.crossing.position, CompletionReason::None, item.crossing.marker,
+                                               {item.crossing.transport_time, 0}});
             });
         }
         if (!update.events_first) append_lifecycle();
-        return EventBatch(count);
+        prepared_.reset();
+    }
+
+    template <typename Operation>
+    EventBatch apply(EventBuffer output, Operation operation) noexcept {
+        if (output.capacity != 0 && output.data == nullptr)
+            return EventBatch(0, {ErrorCode::InvalidArgument, "Event storage must hold the supplied capacity."});
+        const auto result = prepare(operation, output.capacity);
+        if (!result) return result;
+        const auto staged = stage_prepared();
+        if (!staged) {
+            discard_prepared();
+            return EventBatch(0, staged.error());
+        }
+        commit_prepared();
+        auto* destination = output.data;
+        emit_prepared([&](Event event) noexcept { *destination++ = event; });
+        return result;
     }
 
     detail::PlayerSamples<Definition> samples_;
     detail::PlayerTransport transport_;
+    std::optional<Prepared> prepared_;
 };
 
 } // namespace twink

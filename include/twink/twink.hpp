@@ -6,6 +6,7 @@
 #include <twink/evaluation.hpp>
 #include <twink/math.hpp>
 #include <twink/playback/player.hpp>
+#include <twink/playback/manager.hpp>
 
 namespace twink {
 

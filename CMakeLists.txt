@@ -177,6 +177,12 @@ if(TWINK_BUILD_TESTS)
     twink_apply_strict_settings(twink_playback_player_tests)
     add_test(NAME twink_playback_player_tests COMMAND twink_playback_player_tests)
 
+    add_executable(twink_manager_tests tests/manager_tests.cpp)
+    target_link_libraries(twink_manager_tests PRIVATE twink::twink)
+    twink_apply_warnings(twink_manager_tests)
+    twink_apply_strict_settings(twink_manager_tests)
+    add_test(NAME twink_manager_tests COMMAND twink_manager_tests)
+
     add_executable(twink_full_consumer tests/consumers/full_consumer.cpp)
     target_link_libraries(twink_full_consumer PRIVATE twink::twink)
     twink_apply_warnings(twink_full_consumer)
@@ -185,6 +191,11 @@ if(TWINK_BUILD_TESTS)
 endif()
 
 if(TWINK_BUILD_EXAMPLES)
+    add_executable(twink_managed_properties_example examples/managed_properties.cpp)
+    target_link_libraries(twink_managed_properties_example PRIVATE twink::twink)
+    twink_apply_warnings(twink_managed_properties_example)
+    twink_apply_strict_settings(twink_managed_properties_example)
+
     add_executable(twink_pure_evaluation_example examples/pure_evaluation.cpp)
     target_link_libraries(twink_pure_evaluation_example PRIVATE twink::twink)
     twink_apply_warnings(twink_pure_evaluation_example)
@@ -235,6 +246,8 @@ twink_record_strict_report(
     twink_full_consumer
     twink_playback_evaluation_tests
     twink_playback_player_tests
+    twink_manager_tests
+    twink_managed_properties_example
     twink_pure_evaluation_example
     twink_procedural_example
     twink_keyframe_scrubbing_example

@@ -29,6 +29,12 @@ struct DefinitionMetadata {
 
 namespace detail {
 
+// Only explicit two-endpoint Tweens carry destination-transition provenance.
+// Arbitrary callable/procedural definitions must not acquire Retarget semantics.
+template <typename> struct HasExplicitDestination : std::false_type {};
+template <typename T, typename Policy>
+struct HasExplicitDestination<Tween<T, Policy>> : std::true_type {};
+
 template <typename T>
 class TypedDefinitionConcept {
 public:
@@ -99,7 +105,8 @@ public:
                                                 "Failed to allocate TypedDefinition.");
         }
         return Result<TypedDefinition>::ok(
-            TypedDefinition(std::shared_ptr<const detail::TypedDefinitionConcept<T>>(raw)));
+            TypedDefinition(std::shared_ptr<const detail::TypedDefinitionConcept<T>>(raw),
+                            detail::HasExplicitDestination<std::decay_t<ConcreteDef>>::value));
     }
 
     template <typename Fn>
@@ -125,6 +132,7 @@ public:
     DefinitionMetadata metadata() const noexcept { return DefinitionMetadata{duration()}; }
 
     TypeId value_type_id() const noexcept { return TypeId::of<T>(); }
+    bool has_explicit_destination() const noexcept { return valid() && explicit_destination_; }
 
     Sample<T> sample(Time local_time) const noexcept {
         if (!model_) {
@@ -134,10 +142,12 @@ public:
     }
 
 private:
-    explicit TypedDefinition(std::shared_ptr<const detail::TypedDefinitionConcept<T>> model) noexcept
-        : model_(std::move(model)) {}
+    explicit TypedDefinition(std::shared_ptr<const detail::TypedDefinitionConcept<T>> model,
+                             bool explicit_destination = false) noexcept
+        : model_(std::move(model)), explicit_destination_(explicit_destination) {}
 
     std::shared_ptr<const detail::TypedDefinitionConcept<T>> model_;
+    bool explicit_destination_ = false;
 };
 
 namespace detail {

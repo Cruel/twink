@@ -27,7 +27,8 @@ Dependencies flow strictly downward: `twink::twink` → `twink::evaluation` → 
   - Nested composition, Blend Policies, immutable Markers, and pure local and repeated playback-policy crossing queries.
 - **`twink::twink`** (`<twink/twink.hpp>`):
   - Standalone `Player<TypedDefinition<T>>` and `Player<HeterogeneousDefinition>` instances share immutable definitions and own their playheads and signed rates. Lifecycle operations collect Events in caller-provided storage. Capacity failures report the required count and preserve the current state and sample.
-  - *(Future slices add Bindings, Managers, and Callbacks in #12–#13.)*
+  - Typed `Binding<T>`, `TimelineBindings`, and an optional owning `Manager` with safe typed handles, transactional updates, fluent transitions, and explicit terminal retention.
+  - *(Callback subscriptions and dispatch are the next slice, #13.)*
 
 ## Example
 
@@ -171,6 +172,45 @@ Select a `twink::evaluation::PlaybackPolicy{start, end, initial_delay, repeat_de
 
 Every lifecycle, Seek, Advance, and Finish validates/counts the complete batch before evaluating or committing state; capacity, count overflow, time overflow and evaluation failures publish no valid partial Events and retain transport, rate, carry, sample and lifecycle state. Retry with adequate caller-owned storage or a smaller advance. There is no pending continuation. See the public evaluation-only and full-library traversal tests for shared mapping fixtures and ordered crossing examples.
 
+## Property Bindings and managed Players
+
+`Binding<T>` owns a setter descriptor; it never participates in definition sampling. Construct one with `Binding<T>::reference(value)`, `member(object, &Object::field)`, `setter(callable)` (invoked with `const T&`), or `accessor(object, callable)` (returns an assignable lvalue, e.g. a nested property). A Binding applies a present `Sample<T>` or `SampleRef<T>`, skips successful absence, and rejects an error or invalid descriptor without writing. Callables can own move-only state. Borrowed targets, referenced callable state, and any accessor result must be valid through every use. For a longer-lived descriptor, capture shared ownership deliberately or capture a weak pointer and conditionally apply only while the target exists. Setters and accessors must be nonthrowing, nonfailing effects.
+
+For mixed outputs, prepare a `TimelineBindings` set with `add(channel_handle, Binding<T>)`. `apply(buffer)` validates every handle against the compatible output layout and requires a fully successful bulk sample before running any setters. Absent channels never apply old values. Multiple destinations may bind the same channel; writes follow binding registration order. Pure sampling remains independent of the bindings.
+
+```cpp
+#include <twink/twink.hpp>
+#include <chrono>
+
+using namespace twink;
+using namespace std::chrono_literals;
+
+double opacity = 0.0;
+Manager manager;
+ManagedEvent events[8]{};
+ManagedEventBuffer output{events, 8};
+auto duration = Duration::from_chrono(500ms).value();
+auto handle = animate(opacity).to(1.0).over(duration)
+    .ease(Easing(EasingPreset::QuadOut)).add(manager).value();
+auto started = manager.play(handle, output);
+auto advanced = manager.update(Time::from_chrono(250ms).value(), output);
+// Retarget starts from the committed sample, never from a getter.
+auto redirected = manager.retarget(handle, 0.0, duration, output);
+auto finished = manager.finish(handle, output);
+auto status = manager.status(handle); // Completed
+auto final_sample = manager.sample(handle); // present 0.0
+auto released = manager.release(handle);
+```
+
+The value-owned fluent builder captures the direct property's initial value at construction. For setter-only or member/accessor bindings use `animate(binding, explicit_source)`. The builder has no registration or playback side effects until `add(manager)`; a failed or abandoned builder releases its owned callable state. The builder and Manager use the same pure Tween evaluator as Value Tween and Player; they do not implement another interpolation path. See [examples/managed_properties.cpp](examples/managed_properties.cpp).
+
+- `Manager::add(std::move(player), binding)` transfers a standalone Player (typed or heterogeneous) and optional Binding descriptor(s). Alternatively add a shared typed/heterogeneous definition directly, or use `add_transition(tween, binding)`. Admission checks the definition and compatible layouts; it does not write targets. An already sampled Player transfers its sample/status; the next sampling operation applies present values. Start an idle Player explicitly with `play`. All transport commands follow the standalone Player's policy, including pause/resume, signed rate, policy changes, seek/restart, cancellation and forced finish.
+- `ManagedHandle<Definition>` identifies a registration, not a target or a borrowed Player pointer. `status`, `position`, `sample`, and `definition` query the owned Player; invalid, stale or foreign handles return `InvalidHandle`. Sample pointers/references are borrowed until the next sampling/replacement operation on that Player, release, clear or destruction. `definition` returns shared immutable ownership; retain a copy before releasing a registration if you need to keep borrowed Marker pointers/payloads in previously collected Events. `ManagedEvent::player` can be compared with `handle.id()` and does not keep the registration or targets alive.
+- `update(delta, output)` counts all affected Players' Events before sampling; if capacity is insufficient it returns the exact aggregate required capacity (or count overflow). It stages samples using reusable storage, commits **all** affected Player state before any Binding write, applies present values in stable registration order, then publishes the ordered Events. A capacity, time or sample error publishes no new Events, writes no targets, and leaves every affected Player unchanged. Prepared updates do not allocate library storage; user-defined values/policies/setters may allocate. Event storage is caller-owned; retry with more capacity or smaller steps. Setters may query committed state but all Manager mutation (including recursive update, registration, release and clear) from evaluators or setters is rejected. No callbacks are invoked by this slice.
+- `cancel(handle, output)` holds the committed sample without traversing remaining Markers or applying a terminal value. `finish(handle, output, mode, optional_terminal_iteration)` forwards the standalone explicit Marker skip/traverse and infinite-playback terminal selection contracts; present terminal values are applied before forced Completed is published. Natural completion is distinct from forced completion and cancellation. Idle or terminal no-op operations do not write targets; explicit Seek/Restart may intentionally replace a retained terminal sample.
+- `retarget(handle, destination, duration, output, easing, policy)` requires a present committed sample and an explicit typed Tween definition (including one retained through `TypedDefinition::from`). It begins a fresh forward once traversal with no delay and the new duration/easing/interpolation policy, even if the old traversal was reversed, paused, repeated or terminal. It emits Started for the new traversal, not cancellation/completion for the replaced one. A zero-duration Retarget applies the destination immediately; the first active update settles it as in standalone Player. Arbitrary procedural/heterogeneous definitions, missing source samples and incompatible destination types fail without mutation. Restart is distinct; to replace arbitrary definitions release/add a new registration.
+- Completed and cancelled registrations remain queryable until explicit `release`, `clear`, or Manager destruction. There is no implicit auto-cleanup. Release works for unfinished registrations too; clear/destruction dispose of owned Players/Binding descriptors promptly without traversal, Events or target writes. Manager moves transfer identity and live handles; the moved-from Manager rejects old handles and can be reused with a new identity. Move assignment invalidates the destination's previous handles. During an active operation, attempted move construction leaves the new Manager empty and move assignment leaves both unchanged. Do not destroy a Manager from one of its own setters or accessors. Manager and Binding application are not thread-safe.
+
 ## Reactive motion
 
 Feed each update an explicit target and canonical `Duration` or signed `Time` delta. Valid zero deltas preserve the entire state, including when settling is enabled. Negative deltas and nonfinite targets return an error and preserve state. All initial values and supplied state components must be finite. Updates that cannot produce a finite state representable by the chosen type fail without committing a partial state.
@@ -243,5 +283,5 @@ Issue #2 performs a green cutover from the legacy 0.1 property-tween API to the 
 | Self-contained interruptible scalar value transition | **#5 (delivered as `ValueTween`)** |
 | Standalone deterministic playback & exact completion | **#10** (`Player`) |
 | Delays, repeats, and ping-pong / yoyo traversal | **#11** (playback traversal, looping, Markers) |
-| Managed lifecycle, auto-removal, and property bindings | **#12** (Bindings & Manager) |
+| Managed lifecycle, explicit release, and property bindings | **#12** (Bindings & Manager) |
 | Completion callbacks & safe chaining | **#13** (Callback delivery) |
