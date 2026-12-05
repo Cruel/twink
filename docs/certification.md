@@ -59,3 +59,17 @@ All ratios are below the 3x bound. Each final gate reported zero allocations in 
 ## Remaining scope
 
 All required gates passed on the implementation including #15. The sampler and selected Repeat wrap-side defects discovered after the original certification have been fixed and recertified without changing the required gates. No known unresolved required blocker remains in this audit. Optional unsupported checks are listed above; no waiver was used. Closure remains subject to maintainer acceptance.
+
+
+## v0.2.1 reactive optimization recertification (#16)
+
+The original ledger above certifies v0.2.0; [CI run 47510466513](https://github.com/Cruel/twink/actions/runs/47510466513) re-ran the full #14 matrix on v0.2.1 implementation commit `ede964ff3c47127c8c92ea1c131c4e4f43e1561e`, including the new reactive boundary/reference regression witnesses. All 13 jobs passed.
+
+| Toolchain | Debug | Release |
+| --- | --- | --- |
+| Linux GCC | Passed: 26/26 tests/examples, 9/9 consumers | Passed: 26/26 tests/examples, 9/9 consumers |
+| Linux Clang | Passed: 26/26 tests/examples, 9/9 consumers | Passed: 26/26 tests/examples, 9/9 consumers |
+| Windows MSVC | Passed: 25/25 tests/examples, 9/9 consumers | Passed: 25/25 tests/examples, 9/9 consumers |
+| Emscripten 4.0.10 / Node | Passed: 25/25 tests/examples, 9/9 consumers | Passed: 25/25 tests/examples, 9/9 consumers |
+
+Both native GCC/Clang ASan/UBSan/LSan jobs passed (25/25 tests/examples and 9/9 independent consumers each). Fresh local GCC Debug/Release gates passed as well. All three hosted reactive comparison jobs (GCC, MSVC, Emscripten) verified the identical strict baseline/candidate build flags, zero allocations and exact differential public-state/error digests for the rounding modes exercised by each platform. All prior certification assertions remain intact. The detailed timing tables, profile findings, limitations and repro command are in [reactive performance](reactive-performance.md). No required gate was waived. The v0.2.1 tag is pinned to the implementation commit above, not this evidence-only ledger change.

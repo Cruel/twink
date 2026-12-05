@@ -47,6 +47,18 @@ Intel Core Ultra 7 265K, GCC 13.3.0, strict C++17 -O2, 20,000 operations per row
 
 Extreme-state update latency increases modestly because of rejected trials (roughly 2–7% in this run); construction and replacement remain unchanged in implementation. Capped/settled paths are intentionally not optimized. Coefficient evaluation and the rounding-certificate projection itself remain costs, and these library-level numbers are not a claim that NovelTea's adapter now matches its legacy timings.
 
+## Hosted platform evidence
+
+[CI run 47510466513](https://github.com/Cruel/twink/actions/runs/47510466513) compared the exact v0.2.0 baseline with candidate `ede964ff3c47127c8c92ea1c131c4e4f43e1561e`. All three comparison jobs completed successfully; artifacts contain the complete 120-row absolute/relative timing tables, individual trials, allocation counts, compile commands, parity digests and profiles. All measured allocation counts were zero and all required baseline/candidate parity digests and checksums matched within each platform.
+
+| Hosted toolchain | float3 damping, ns/update | float3 critical, ns/update | Speedup range, ordinary updates |
+| --- | ---: | ---: | ---: |
+| Linux GCC | 1,249.3 → 174.8 | 3,588.5 → 457.2 | 2.71–7.94x |
+| Emscripten 4.0.10 / Node | 1,901.0 → 869.4 | 6,205.0 → 1,471.5 | 1.36–4.22x |
+| Windows MSVC | 36.3 → 35.2 | 73.5 → 77.5 | 0.95–1.09x |
+
+The MSVC binary64 long double path intentionally retains the original FMA; the small measured changes are not evidence of a systematic speedup. All four Windows WPR CPU ETL traces were successfully captured and archived (not symbol-analyzed on Linux). Node profiles show the baseline dominated by software quad arithmetic (`__addtf3`, `__multf3`, `fmal`); the candidate substantially reduces those costs, with coefficient arithmetic, wide conversion and interval certification still visible. For the profiled critical workload, self samples in `__addtf3` fell from 986/2,438 to 38/605 and `fmal` was no longer among the leading self-sample symbols. Sample counts are not instruction counts. Local Linux Callgrind totals for the 50,000-operation float3 workload fell from 87,875,597 to 49,608,305 instructions for damping (1.77x) and from 220,676,175 to 104,158,586 for critical spring (2.12x); the baseline software fused operation and floating-point environment routines dropped out of the candidate's leading costs. These totals include the harness and are not an end-to-end downstream profile.
+
 ## Certification
 
-Candidate certification and platform performance measurements are tracked in the #16 implementation and certification ledger. The v0.2.0 certification is not evidence for the new candidate.
+All 13 jobs in [CI run 47510466513](https://github.com/Cruel/twink/actions/runs/47510466513) passed on `ede964ff3c47127c8c92ea1c131c4e4f43e1561e`: all eight required #14 configurations, both native sanitizer jobs and all three performance comparisons. Fresh local GCC Debug and Release certification also passed (26/26 tests/examples and nine independent consumer gates each). No required platform waiver or numerical-tolerance relaxation. The v0.2.1 release points at this exact certified implementation SHA; see [integrated certification](certification.md). NovelTea #704 must adopt that immutable SHA and remeasure its own adapter/frame benchmark before resolving the downstream regression.
