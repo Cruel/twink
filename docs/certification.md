@@ -1,6 +1,6 @@
 # Twink 0.2 integrated certification
 
-Scope: #14, against [parent #1](https://github.com/Cruel/twink/issues/1) and the eight ADRs. Issues #2–#13 own the implementation; this slice combines and certifies their public contracts. No source/ABI compatibility is claimed for the retired 0.1 API.
+Scope: #14, against [parent #1](https://github.com/Cruel/twink/issues/1) and the eight ADRs. Issues #2–#13 and follow-up #15 own the implementation; this slice combines and certifies their public contracts. No source/ABI compatibility is claimed for the retired 0.1 API.
 
 ## Reproducible gates
 
@@ -10,9 +10,7 @@ Native Linux sanitizer gates use `--sanitize` (ASan, UBSan and leak detection); 
 
 ## Required gate ledger
 
-**Recertification required after #15.** The results below certify the earlier implementation, not the new follow-up. The independent audit found two public contract defects that must be fixed and certified before #14 and #1 close.
-
-A row is passed only after the full build, tests/examples, flags and all nine independent consumer gates succeed. The tested implementation commit is `fcf89050b5b206f87437fab0f4c1e8e4479420f5`. [CI run 47494539236](https://github.com/Cruel/twink/actions/runs/47494539236) completed successfully (10/10 jobs); the per-job logs and artifacts retain the actual flags, links, allocation windows and test results. A required failed or unavailable row blocks #14 and umbrella closure without explicit maintainer waiver.
+A row is passed only after the full build, tests/examples, flags and all nine independent consumer gates succeed. The tested implementation commit is `5b2c7bfc3a001bf791d4c1fba559dd8f1a0595ee` (including #15). [CI run 47496636542](https://github.com/Cruel/twink/actions/runs/47496636542) completed successfully (10/10 jobs); the per-job logs and artifacts retain the actual flags, links, allocation windows and test results. A required failed or unavailable row blocks #14 and umbrella closure without explicit maintainer waiver.
 
 | Toolchain | Debug | Release |
 | --- | --- | --- |
@@ -21,9 +19,9 @@ A row is passed only after the full build, tests/examples, flags and all nine in
 | Windows MSVC | Passed: 25/25 tests/examples, 9/9 consumers | Passed: 25/25 tests/examples, 9/9 consumers |
 | Emscripten 4.0.10 / Node | Passed: 25/25 tests/examples, 9/9 consumers | Passed: 25/25 tests/examples, 9/9 consumers |
 
-Native GCC and Clang Debug ASan/UBSan/LSan: **passed** (25/25 tests/examples and 9/9 consumers each). All 72 required independent consumer gates, plus 18 sanitizer consumer gates, passed. The regular native Linux gates verified 37 root compile commands each; Windows, Wasm and sanitizer gates verified 36 each (no Callgrind target). All consumer compile/link checks passed. The same Wasm Debug/Release gates also passed locally with SDK 4.0.10. No platform waiver.
+Native GCC and Clang Debug ASan/UBSan/LSan: **passed** (25/25 tests/examples and 9/9 consumers each). All 72 required independent consumer gates, plus 18 sanitizer consumer gates, passed. The regular native Linux gates verified 37 root compile commands each; Windows, Wasm and sanitizer gates verified 36 each (no Callgrind target). All consumer compile/link checks passed. Fresh local GCC Debug/Release gates also passed (26/26 tests/examples and 9/9 independent consumers each). No platform waiver.
 
-Earlier attempts are retained for traceability: [47494001930](https://github.com/Cruel/twink/actions/runs/47494001930) rejected the MSVC dash spelling of the standard switch in the certification verifier; [47494102873](https://github.com/Cruel/twink/actions/runs/47494102873) corrected the verifier but exposed the WebAssembly reactive regression. The underlying SmoothDamp projection used a mixed-type `std::fma` overload in libc++ that narrowed wide arithmetic to double. Commit `fcf8905` passes a wide origin operand explicitly, fixing capped vector direction and opposite finite endpoints without weakening the existing #6 regression assertions. The final run above supersedes both attempts.
+Earlier attempts are retained for traceability: [47494001930](https://github.com/Cruel/twink/actions/runs/47494001930) rejected the MSVC dash spelling of the standard switch in the certification verifier; [47494102873](https://github.com/Cruel/twink/actions/runs/47494102873) corrected the verifier but exposed the WebAssembly reactive regression. The underlying SmoothDamp projection used a mixed-type `std::fma` overload in libc++ that narrowed wide arithmetic to double. Commit `fcf8905` passes a wide origin operand explicitly, fixing capped vector direction and opposite finite endpoints without weakening the existing #6 regression assertions. The original successful [CI run 47494539236](https://github.com/Cruel/twink/actions/runs/47494539236) superseded both attempts. The later independent audit identified #15: null/empty sampler acceptance and lost logical Repeat wrap-side crossings. Commit `5b2c7bf` rejects detectably empty supported callables before wrapping/erasure and uses selected iterations in the shared traversal planner, preserving coordinate-only queries and shared ping-pong endpoints. Public regressions verify forward/reverse orientations, equal coordinates, fractional carry, capacity rollback, managed writes/dispatch and ordered coincident instants. An independent out-of-tree reference-model probe passed 9,360 Repeat Seek pairs with exact events and capacity rollback, including delays and equal-time Marker groups. The final CI run re-certifies the entire implementation including #15.
 
 ## Cross-cutting contract and user-story audit
 
@@ -31,9 +29,9 @@ The following groups cover all 63 user stories in #1. Evidence is by public seam
 
 | Contract | Parent stories | Owning slices / executable evidence |
 | --- | --- | --- |
-| A1. Shared definition, presence/error, typed storage and identity | 8, 14–16, 27–28, 32–34, 51–52, 61 | #2/#3/#8/#10/#12; evaluation_tests, keyframe_tests, timeline_tests (over-aligned lifetime, incompatible layout, absent/error invalidation, concurrent sampling with independent buffers); manager_tests (mixed bindings), integrated_fixture |
+| A1. Shared definition, presence/error, typed storage and identity | 8, 14–16, 27–28, 32–34, 51–52, 61 | #2/#3/#8/#10/#12/#15; evaluation_tests, keyframe_tests, timeline_tests (over-aligned lifetime, incompatible layout, absent/error invalidation, concurrent sampling with independent buffers); manager_tests (mixed bindings), integrated_fixture |
 | A2. Checked canonical time, rate, progress and partitioning | 17, 35–39, 41, 56–57, 63 | #2/#5/#7/#10/#11; math_tests, value_tween_tests, procedural_tests, playback_evaluation_tests, playback_player_tests; shared once_mapping_cases and playback_mapping_cases; pure vs Player parity |
-| A3. Bounded transactional Events, arithmetic traversal and terminal semantics | 39–43, 56, 60 | #9–#13; playback_evaluation_tests and playback_player_tests (trillion-iteration sparse/empty/count overflow, both directions, equal-time markers, delays, coincident boundaries); manager_tests and callback_tests (aggregate rollback, forced Finish skip/traverse, infinite end, cancellation, capacity and order) |
+| A3. Bounded transactional Events, arithmetic traversal and terminal semantics | 39–43, 56, 60 | #9–#13/#15; playback_evaluation_tests and playback_player_tests (trillion-iteration sparse/empty/count overflow, both directions, equal-time markers, delays, coincident boundaries); manager_tests and callback_tests (aggregate rollback, forced Finish skip/traverse, infinite end, cancellation, capacity and order) |
 | A4. Writer precedence, explicit composition and blending | 25–34, 57, 62 | #8/#9; timeline_tests (adjacent/instant writers, transparent and scoped groups, hold/absence, potential writer validation, priority/weighted/additive identity, reusable layout); integrated_fixture (nested parallel/sequence, mixed procedural, waypoint, discrete output) |
 | A5. Owned Player, borrowed target, Retarget, callback and handle lifecycle | 15, 20–21, 35, 44–51 | #5/#12/#13; value_tween_tests, manager_tests and callback_tests (reference/member/setter/accessor, current-sample Retarget, abandoned builder, Manager move/clear/release, stale handles, self-cancel/release/chaining, subscriptions, retained marker payloads, capacity rejection); managed_properties example |
 | A6. Mathematical precision, curves and retained paths | 3–13, 18–19 | #2–#4/#7; math_tests (31 easings, double precision, Bézier, remap, unclamped custom interpolation); curve_tests and keyframe_tests (Hermite, explicit/auto/monotonic/flat tangent, discrete boundaries, Catmull–Rom, linear paths, extrapolation); procedural_tests (period wrap and custom samplers) |
@@ -60,4 +58,4 @@ All ratios are below the 3x bound. Each final gate reported zero allocations in 
 
 ## Remaining scope
 
-The earlier matrix passed, but #15 must be implemented and the complete matrix rerun before the umbrella and #14 can close. Optional unsupported checks are listed above; no waiver was used.
+All required gates passed on the implementation including #15. The sampler and selected Repeat wrap-side defects discovered after the original certification have been fixed and recertified without changing the required gates. No known unresolved required blocker remains in this audit. Optional unsupported checks are listed above; no waiver was used. Closure remains subject to maintainer acceptance.
