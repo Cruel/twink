@@ -27,11 +27,14 @@ def verify_flags(build, msvc, expected):
     commands = json.loads((build / "compile_commands.json").read_text(encoding="utf-8"))
     assert commands, f"No compile commands in {build}"
     # MSVC Ninja may quote /D options; check actual command tokens, not the cache.
-    flags = ("/std:c++17", "/GR-", "/EHs-c-", "/permissive-", "/Zc:__cplusplus", "_HAS_EXCEPTIONS=0") if msvc else (
+    flags = ("/GR-", "/EHs-c-", "/permissive-", "/Zc:__cplusplus", "_HAS_EXCEPTIONS=0") if msvc else (
         "-std=c++17", "-fno-rtti", "-fno-exceptions")
     files = set()
     for entry in commands:
         cmd = entry.get("command") or " ".join(entry["arguments"])
+        if msvc:
+            # CL accepts either slash or dash; CMake emits -std:c++17.
+            assert re.search(r"(?<!\S)[/-]std:c\+\+17(?=\s|$)", cmd), f"Missing C++17 flag: {cmd}"
         for flag in (*flags, "TWINK_STRICT_ENFORCED=1"):
             assert flag in cmd, f"Missing {flag}: {entry['file']}: {cmd}"
         files.add(Path(entry["file"]).name)
