@@ -20,4 +20,15 @@ foreach(name reactive reactive_parity)
         target_link_options(twink_${name} PRIVATE --profiling-funcs)
     endif()
 endforeach()
+# The parity executable changes the active rounding mode mid-stream. Without
+# fenv-aware compilation, GCC may fold a constant Time::to_seconds() assuming
+# round-to-nearest in one implementation but evaluate it at runtime in the
+# other. Keep the timing executable on the normal optimization flags.
+if(NOT EMSCRIPTEN)
+    if(MSVC OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        target_compile_options(twink_reactive_parity PRIVATE /fp:strict)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(twink_reactive_parity PRIVATE -frounding-math)
+    endif()
+endif()
 twink_record_strict_report("${CMAKE_CURRENT_BINARY_DIR}/twink_benchmark_flags_Release.txt" twink_reactive twink_reactive_parity)
