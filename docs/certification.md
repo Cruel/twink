@@ -10,16 +10,18 @@ Native Linux sanitizer gates use `--sanitize` (ASan, UBSan and leak detection); 
 
 ## Required gate ledger
 
-A row is passed only after the full build, tests/examples, flags and all nine independent consumer gates succeed. See the latest CI log/evidence for the exact commit; do not infer success from a workflow definition. A required failed or unavailable row blocks #14 and umbrella closure without explicit maintainer waiver.
+A row is passed only after the full build, tests/examples, flags and all nine independent consumer gates succeed. The tested implementation commit is `fcf89050b5b206f87437fab0f4c1e8e4479420f5`. [CI run 47494539236](https://github.com/Cruel/twink/actions/runs/47494539236) completed successfully (10/10 jobs); the per-job logs and artifacts retain the actual flags, links, allocation windows and test results. A required failed or unavailable row blocks #14 and umbrella closure without explicit maintainer waiver.
 
 | Toolchain | Debug | Release |
 | --- | --- | --- |
-| Linux GCC | Pending final run | Pending final run |
-| Linux Clang | Pending final run | Pending final run |
-| Windows MSVC | Pending hosted runner | Pending hosted runner |
-| Emscripten / Node | Pending hosted runner | Pending hosted runner |
+| Linux GCC | Passed: 26/26 tests/examples, 9/9 consumers | Passed: 26/26 tests/examples, 9/9 consumers |
+| Linux Clang | Passed: 26/26 tests/examples, 9/9 consumers | Passed: 26/26 tests/examples, 9/9 consumers |
+| Windows MSVC | Passed: 25/25 tests/examples, 9/9 consumers | Passed: 25/25 tests/examples, 9/9 consumers |
+| Emscripten 4.0.10 / Node | Passed: 25/25 tests/examples, 9/9 consumers | Passed: 25/25 tests/examples, 9/9 consumers |
 
-Native GCC and Clang ASan/UBSan/LSan: pending final run. No platform waiver.
+Native GCC and Clang Debug ASan/UBSan/LSan: **passed** (25/25 tests/examples and 9/9 consumers each). All 72 required independent consumer gates, plus 18 sanitizer consumer gates, passed. The regular native Linux gates verified 37 root compile commands each; Windows, Wasm and sanitizer gates verified 36 each (no Callgrind target). All consumer compile/link checks passed. The same Wasm Debug/Release gates also passed locally with SDK 4.0.10. No platform waiver.
+
+Earlier attempts are retained for traceability: [47494001930](https://github.com/Cruel/twink/actions/runs/47494001930) rejected the MSVC dash spelling of the standard switch in the certification verifier; [47494102873](https://github.com/Cruel/twink/actions/runs/47494102873) corrected the verifier but exposed the WebAssembly reactive regression. The underlying SmoothDamp projection used a mixed-type `std::fma` overload in libc++ that narrowed wide arithmetic to double. Commit `fcf8905` passes a wide origin operand explicitly, fixing capped vector direction and opposite finite endpoints without weakening the existing #6 regression assertions. The final run above supersedes both attempts.
 
 ## Cross-cutting contract and user-story audit
 
@@ -43,8 +45,17 @@ All public sources are under math, evaluation and playback; no legacy API header
 
 All allocation witnesses use a single replacement-new probe per executable (ordinary, arrays, aligned, nothrow and corresponding delete forms), measuring only public operation windows after preparation unless a scalar operation itself must be allocation-free. No production code calls malloc/calloc/realloc directly. The reactive witness measures snap + 100 updates for float/double and fixed-size arrays, all three Spring regimes, capped and uncapped SmoothDamp, and exponential damping. Value Tween windows cover start, update, interruption/Retarget, cancellation, snap and restart. Keyframe and path windows perform nonsequential samples; timeline windows cover prepared per-channel and bulk sampling, nested/scoped reduction and pure Marker crossings. The integrated 1,024-loop fixture runs 7,168 bulk samples and 1,024 crossing queries. The lookup witness uses 2,048 nonsequential interior samples of each size, 1,024 and 131,072 keys; measured Callgrind instruction growth must be at most 3x rather than a wall-clock limit. Prepared Timeline schedules use indexed windows and binary search; sorting is performed at preparation, not ordinary evaluation.
 
-Final measurements and gate status are recorded below after execution. A passing test does not imply cross-platform bit-identical floating-point results or allocation guarantees for caller policies/values.
+Measured hosted Callgrind results on the final commit (2,048 samples per track; 128x more keys):
+
+| Toolchain/configuration | 1,024 keys | 131,072 keys | Instruction ratio |
+| --- | ---: | ---: | ---: |
+| GCC Debug | 5,721,126 | 7,084,158 | 1.24x |
+| GCC Release | 501,639 | 652,304 | 1.30x |
+| Clang Debug | 5,237,517 | 6,629,521 | 1.27x |
+| Clang Release | 474,427 | 611,388 | 1.29x |
+
+All ratios are below the 3x bound. Each final gate reported zero allocations in the 28 reactive snap/update windows, five scalar Value Tween windows, prepared scalar/array and curve/path queries, 4,096 typed and 4,096 bulk Timeline samples, and 7,168 integrated bulk samples plus 1,024 pure crossing queries. The preexisting nested blend and Marker query allocation assertions passed as well. A passing test does not imply cross-platform bit-identical floating-point results or allocation guarantees for caller policies/values.
 
 ## Remaining scope
 
-No claim of certification until all required gates are recorded. See the ledger and CI evidence. Optional unsupported checks are listed above. Any discovered owning-slice implementation defect must be identified explicitly rather than hidden by a weaker test or certification waiver.
+All required gates are recorded as passed; the owning-slice portability defect found during certification is corrected and re-certified. No unresolved required gate or known implementation blocker remains in this audit. Optional unsupported checks are listed above; no waiver was used. The umbrella and #14 remain subject to maintainer acceptance.
