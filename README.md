@@ -265,6 +265,10 @@ With a SmoothDamp speed limit, each positive update solves the uncapped motion, 
 
 Uncapped updates with settling disabled use analytic constant-target evolution. For example, the double-precision tests compare a half-second step against 50 ten-millisecond steps with an absolute tolerance of `2e-13` in value units and value units per second for their test states. Rounding varies with state magnitude, step count, and representation. Discrete speed caps, settling, and different target histories can yield different states across partitions.
 
+Ordinary uncapped, unsettled reactive updates can avoid software wide fused multiply-add on platforms with sufficient intermediate precision. A conservative error interval must round to the same stored scalar at both endpoints before a projection is accepted; otherwise the original wide fused computation is used. Large/small operands, cancellation near a storage boundary, split decay, speed caps and settling retain the checked wide path. The analytic step coefficients and public state/validation contracts are shared, not separate solvers.
+
+Run `python scripts/benchmark_reactive.py --compiler g++ --out /path/to/fresh-directory --profile` to compare a candidate with the pinned certified v0.2.0 source using the same strict C++17 flags and workloads. The harness reports median per-operation latency for construction, replacement and moving-target updates across float/double scalar and three-component states, ordinary and extreme magnitudes, all reactive regimes, allocation counts, and differential state/error digests (including supported rounding modes). See [reactive performance evidence](docs/reactive-performance.md) for the qualification, results and platform limitations.
+
 Build the examples with `TWINK_BUILD_EXAMPLES=ON` and run `twink_target_tracking_example` to see all three responses follow a changing target. See [examples/target_tracking.cpp](examples/target_tracking.cpp).
 
 ## Building and Strict Mode (`TWINK_STRICT=ON`)

@@ -179,15 +179,98 @@ Result<void> validate_reactive_update(const T& target, Time delta) noexcept {
     return validate_reactive_value(target);
 }
 
+// The wide fused operation is the reference, including range and cancellation
+// behavior. For ordinary uncapped steps, certify the *stored* rounding before
+// accepting cheaper arithmetic. No approximation is used for cap/settling.
+struct WideFma {
+    long double operator()(long double a, long double b, long double c) const noexcept {
+        return std::fma(a, b, c);
+    }
+};
+
+template <typename Scalar>
+struct ReactiveProjectionTrial {
+    // Float state has ample spare precision in double. Double state needs
+    // extra precision in long double; on equal-precision platforms use FMA.
+    using Work = std::conditional_t<std::is_same_v<Scalar, float>, double, long double>;
+    static constexpr bool supported =
+        std::numeric_limits<Work>::digits >= std::numeric_limits<Scalar>::digits + 8 &&
+        std::numeric_limits<long double>::digits > std::numeric_limits<double>::digits;
+
+    static bool ordinary(long double x) noexcept {
+        const auto magnitude = std::abs(x);
+        return magnitude == 0 || (magnitude >= 0x1p-64L && magnitude <= 0x1p64L);
+    }
+
+    long double operator()(long double a, long double b, long double c) noexcept {
+        if (!valid || !ordinary(a) || !ordinary(b) || !ordinary(c)) {
+            valid = false;
+            return 0;
+        }
+        const Work product = static_cast<Work>(a) * static_cast<Work>(b);
+        const Work addend = static_cast<Work>(c);
+        const Work sum = product + addend;
+        // All nonzero operands lie in [2^-64, 2^64]; conversions, products,
+        // sums and error bounds are normal in Work. Allow for directed
+        // rounding, input conversion, the multiply/add and the reference
+        // wide FMA rounding. Nested FMA uses the previous result only as
+        // its addend, so the absolute error bounds add without amplification.
+        error += 16 * std::numeric_limits<Work>::epsilon() *
+            (std::abs(product) + std::abs(addend));
+        return sum;
+    }
+
+    bool certifies(long double candidate) const noexcept {
+        if (!valid || !std::isfinite(candidate)) {
+            return false;
+        }
+        if (error == 0) {
+            // Preserve signed-zero behavior through the reference path.
+            return candidate != 0 && std::abs(candidate) <= std::numeric_limits<Scalar>::max();
+        }
+        // Inflate once more to cover rounding in bound accumulation and
+        // endpoint arithmetic. An interval crossing zero cannot certify
+        // signed zero. Avoid any out-of-range floating-point conversion.
+        // A nonzero error means the trial executed a guarded multiply/add,
+        // and candidate is exactly a widened Work value.
+        const Work center = static_cast<Work>(candidate);
+        const Work radius = 2 * error;
+        const Work low = center - radius;
+        const Work high = center + radius;
+        const Work max = std::numeric_limits<Scalar>::max();
+        return low >= -max && high <= max && (low > 0 || high < 0) &&
+            static_cast<Scalar>(low) == static_cast<Scalar>(high);
+    }
+
+    Work error = 0;
+    bool valid = true;
+};
+
+template <typename Scalar, typename Projection>
+long double reactive_projection(bool ordinary_allowed, Projection project) noexcept {
+    if constexpr (ReactiveProjectionTrial<Scalar>::supported) {
+        if (ordinary_allowed) {
+            ReactiveProjectionTrial<Scalar> trial;
+            const auto candidate = project(trial);
+            if (trial.certifies(candidate)) {
+                return candidate;
+            }
+        }
+    }
+    WideFma reference;
+    return project(reference);
+}
+
 // Both weights are supplied so a tiny weight survives when its complement rounds to 1.
-inline long double reactive_blend(long double from, long double to,
-                                  long double retained, long double progress) noexcept {
+template <typename Fma>
+long double reactive_blend(long double from, long double to, long double retained,
+                           long double progress, Fma& fma) noexcept {
     const long double difference = to - from;
     if (std::isfinite(difference)) {
         if (std::abs(progress) <= std::abs(retained)) {
-            return std::fma(difference, progress, from);
+            return fma(difference, progress, from);
         }
-        return std::fma(-difference, retained, to);
+        return fma(-difference, retained, to);
     }
     return from * retained + to * progress;
 }
@@ -260,7 +343,9 @@ public:
             const long double from = Values::at(value_, i);
             const long double to = Values::at(target, i);
             next[i] = split_decay ? to + detail::decayed_difference(from, to, quarter, quarter)
-                                  : detail::reactive_blend(from, to, retained, progress);
+                                  : detail::reactive_projection<typename Values::Scalar>(!tolerance_, [&](auto& fma) {
+                                        return detail::reactive_blend(from, to, retained, progress, fma);
+                                    });
         }
 
         const auto candidate = Values::narrow(next);
@@ -363,10 +448,15 @@ public:
             const long double to = Values::at(target, i);
             const long double initial_velocity = Values::at(state_.velocity, i);
             if (step.remaining_decay == 1) {
-                position[i] = std::fma(step.velocity_to_position, initial_velocity,
-                                       reactive_blend(from, to, step.retained_position, step.position_progress));
-                velocity[i] = std::fma(step.retained_velocity, initial_velocity,
-                                       scaled_difference(from, to, step.offset_to_velocity));
+                const bool ordinary_allowed = !max_speed && !settling_;
+                position[i] = reactive_projection<typename Values::Scalar>(ordinary_allowed, [&](auto& fma) {
+                    return fma(step.velocity_to_position, initial_velocity,
+                               reactive_blend(from, to, step.retained_position, step.position_progress, fma));
+                });
+                velocity[i] = reactive_projection<typename Values::Scalar>(ordinary_allowed, [&](auto& fma) {
+                    return fma(step.retained_velocity, initial_velocity,
+                               scaled_difference(from, to, step.offset_to_velocity));
+                });
             } else {
                 position[i] = to + (decayed_difference(from, to, step.retained_position, step.remaining_decay)
                     + decayed_product(initial_velocity, step.velocity_to_position, step.remaining_decay));

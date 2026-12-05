@@ -82,3 +82,51 @@ jobs:
         with:
           name: sanitizers-${{ matrix.compiler }}
           path: sanitizer.log
+
+  reactive-performance:
+    name: Reactive comparison (${{ matrix.compiler }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: g++
+            os: ubuntu-latest
+          - compiler: msvc
+            os: windows-latest
+          - compiler: emscripten
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # Both candidates must compile the exact certified v0.2.0 source.
+          fetch-depth: 0
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: matrix.compiler == 'msvc'
+        with:
+          arch: x64
+      - uses: mymindstorm/setup-emsdk@v14
+        if: matrix.compiler == 'emscripten'
+        with:
+          version: 4.0.10
+      - name: Install native profiling prerequisites
+        if: matrix.compiler == 'g++'
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+      - name: Compare v0.2.0 and candidate, check state parity and profile
+        shell: bash
+        run: |
+          set -o pipefail
+          python scripts/benchmark_reactive.py --compiler "${{ matrix.compiler }}" --out "${{ runner.temp }}/twink-reactive" --profile 2>&1 | tee reactive-comparison.log
+      - name: Preserve measurements and profiles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reactive-comparison-${{ matrix.compiler }}
+          path: |
+            reactive-comparison.log
+            ${{ runner.temp }}/twink-reactive/*.csv
+            ${{ runner.temp }}/twink-reactive/*.parity.txt
+            ${{ runner.temp }}/twink-reactive/*.profile.txt
+            ${{ runner.temp }}/twink-reactive/*.callgrind
+            ${{ runner.temp }}/twink-reactive/*.cpuprofile
+            ${{ runner.temp }}/twink-reactive/*.etl

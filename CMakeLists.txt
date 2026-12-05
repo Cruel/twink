@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(twink VERSION 0.2.0 LANGUAGES CXX)
+project(twink VERSION 0.2.1 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

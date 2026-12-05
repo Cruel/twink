@@ -1,6 +1,6 @@
 {
   "name": "twink",
-  "version-string": "0.2.0",
+  "version-string": "0.2.1",
   "description": "Dependency-free C++17 value animation library (no RTTI, no exceptions).",
   "license": "MIT"
 }

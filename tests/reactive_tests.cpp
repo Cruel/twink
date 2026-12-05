@@ -232,6 +232,83 @@ void extreme_reactive_steps_preserve_finite_results() {
     require_near(capped.value()[1] / max, std::sqrt(2.0) - 1, 1e-14, "large capped vector y");
 }
 
+// Scale the independent matrix-exponential witnesses through the ordinary
+// projection range and beyond both boundaries. Scaling by powers of two
+// does not introduce additional rounding into the supplied inputs.
+template <typename Scalar>
+void projection_range_references() {
+    using Vec = std::array<Scalar, 2>;
+    constexpr auto delta = Time::from_nanoseconds(250'000'000);
+    const double tolerance = std::is_same_v<Scalar, float> ? 1e-6 : 2e-14;
+    struct Reference { double ratio, position, velocity; };
+    constexpr Reference cases[] = {
+        {0.25, 2.9749094131823104, 4.570368872860827},
+        {1.0, 2.725510026077625, 2.729387968706850},
+        {2.0, 2.520830559686912, 1.5440246143699865},
+    };
+    for (int exponent : {-66, -63, 0, 60, 65}) {
+        const Scalar scale = std::ldexp(Scalar(1), exponent);
+        auto damped = twink::DampedValue<Vec>::from_half_life({2 * scale, -2 * scale}, 0.25).value();
+        auto scalar_damped = twink::DampedValue<Scalar>::from_half_life(2 * scale, 0.25).value();
+        require(damped.update({4 * scale, -4 * scale}, delta) && scalar_damped.update(4 * scale, delta),
+                "scaled damping update");
+        require_near(damped.value()[0] / scale, 3, tolerance, "scaled half-life reference");
+        require(damped.value()[0] == scalar_damped.value() && damped.value()[1] == -scalar_damped.value(),
+                "scaled damping scalar/array parity");
+
+        for (const auto& reference : cases) {
+            auto motion = twink::Spring<Vec>::from_natural_frequency({}, 2, reference.ratio).value();
+            auto scalar = twink::Spring<Scalar>::from_natural_frequency(0, 2, reference.ratio).value();
+            require(motion.replace_state({{2 * scale, -2 * scale}, {3 * scale, -3 * scale}}) &&
+                        scalar.replace_state({2 * scale, 3 * scale}), "scaled spring state");
+            auto partitioned = motion;
+            require(motion.update({5 * scale, -5 * scale}, delta) && scalar.update(5 * scale, delta),
+                    "scaled spring update");
+            for (int i = 0; i < 25; ++i) {
+                require(partitioned.update({5 * scale, -5 * scale}, Time::from_nanoseconds(10'000'000)).has_value(),
+                        "scaled partition");
+            }
+            require_near(motion.value()[0] / scale, reference.position, tolerance, "scaled spring position");
+            require_near(motion.velocity()[0] / scale, reference.velocity, tolerance, "scaled spring velocity");
+            require(motion.value()[0] == scalar.value() && motion.velocity()[0] == scalar.velocity() &&
+                        motion.value()[1] == -scalar.value() && motion.velocity()[1] == -scalar.velocity(),
+                    "scaled spring scalar/array parity");
+            require_near(partitioned.value()[0] / scale, reference.position, 5 * tolerance, "scaled position partition");
+            require_near(partitioned.velocity()[0] / scale, reference.velocity, 5 * tolerance, "scaled velocity partition");
+        }
+    }
+}
+
+void projection_cancellation_and_rounding() {
+    constexpr auto second = Time::from_nanoseconds(1'000'000'000);
+    const double residual = std::ldexp(1.0, -30);
+    auto damped = twink::DampedValue<double>::from_half_life(1, 1).value();
+    require(damped.update(-1 + residual, second).has_value(), "damping cancellation step");
+    require_near(damped.value(), residual / 2, 2e-16, "small residual survives opposite-sign blend");
+
+    auto spring = twink::Spring<double>::from_natural_frequency(1, 2, 1).value();
+    const double velocity_residual = std::ldexp(1.0, -20);
+    require(spring.replace_state({1, -3 + velocity_residual}) && spring.update(0, second),
+            "spring cancellation step");
+    // Independent critical solution: x(t) = (x0 + (v0 + w*x0)*t)*exp(-w*t).
+    require_near(spring.value(), 1.2906578372632284e-7, 2e-16, "nested projection preserves cancellation residual");
+
+    const float min = std::numeric_limits<float>::denorm_min();
+    auto tiny = twink::DampedValue<float>::from_half_life(4 * min, 1).value();
+    require(tiny.update(0, second) && tiny.value() == 2 * min,
+            "subnormal state retains representable result");
+
+    // Exactly representable floats on either side of a storage midpoint.
+    // Choose weights sufficiently far from the tie that libm variation is immaterial.
+    const float next = std::nextafter(1.0f, 2.0f);
+    auto below = twink::DampedValue<float>::from_half_life(1, 1).value();
+    auto above = below;
+    require(below.update(next, Time::from_nanoseconds(999'000'000)) && below.value() == 1.0f,
+            "projection rounds below midpoint");
+    require(above.update(next, Time::from_nanoseconds(1'001'000'000)) && above.value() == next,
+            "projection rounds above midpoint");
+}
+
 void invalid_damping_leaves_state_unchanged() {
     using Damped = twink::DampedValue<double>;
     using twink::ErrorCode;
@@ -353,6 +430,9 @@ int main() {
     velocity_aware_partition_and_parameterizations();
     spring_tracks_changing_targets_and_settles();
     extreme_reactive_steps_preserve_finite_results();
+    projection_range_references<float>();
+    projection_range_references<double>();
+    projection_cancellation_and_rounding();
     invalid_damping_leaves_state_unchanged();
     invalid_velocity_aware_parameters_and_state();
     allocation_free_scalar_and_array_motion();
