@@ -22,9 +22,11 @@ Dependencies flow strictly downward: `twink::twink` → `twink::evaluation` → 
   - Shared Animation Definition contract and non-RTTI type-erasure seam: `TypeId` (exact within a single linked-program boundary; cross-module shared visibility is required for independently loaded dynamic modules), `TypeOps`, `Sample<T>` / `SampleRef<T>` (distinct present value vs. successful absence vs. structured error), `TypedDefinition<T>`, `OutputLayout` / `LayoutId` / `ChannelHandle<T>`, reusable aligned `EvaluationBuffer` (nontrivial over-aligned custom types, stale-presence clearing, all-or-nothing error invalidation), `HeterogeneousDefinition`, and the minimal `ContractDefinitionBuilder` fixture.
   - Procedural Animation Definitions from analytical sine oscillation (`make_sine`) or custom time samplers (`make_procedural<T>`), both returning the shared `TypedDefinition`.
   - Typed, inspectable Keyframe Tracks with arbitrary-time sampling and independent pre/post extrapolation. See [the keyframe scrubbing example](examples/keyframe_scrubbing.cpp).
-  - *(Future slices add Timelines & Markers in #8–#9 and pure playback-policy mapping/crossing queries in #10–#11.)*
+  - Pure `twink::evaluation::map_once` maps a scaled transport coordinate and explicit directions to local time, playback phase, and raw progress.
+  - *(Future slices add Timelines & Markers in #8–#9 and extended traversal policies and crossing queries in #11.)*
 - **`twink::twink`** (`<twink/twink.hpp>`):
-  - Full library target (currently a buildable shell over `twink::evaluation` until Players, Bindings, Callbacks, and Managers land in #10–#13).
+  - Standalone `Player<TypedDefinition<T>>` and `Player<HeterogeneousDefinition>` instances share immutable definitions and own their playheads and signed rates. Lifecycle operations collect Events in caller-provided storage. Capacity failures report the required count and preserve the current state and sample.
+  - *(Future slices add Bindings, Managers, and Callbacks in #12–#13.)*
 
 ## Example
 

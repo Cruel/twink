@@ -5,6 +5,7 @@
 
 #include <twink/evaluation.hpp>
 #include <twink/math.hpp>
+#include <twink/playback/player.hpp>
 
 namespace twink {
 

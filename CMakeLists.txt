@@ -44,10 +44,10 @@ twink_apply_strict_settings(twink_math)
 
 # Component 2: twink::evaluation
 # Pure Animation Definitions, non-RTTI erasure seam, OutputLayout/EvaluationBuffer,
-# pure two-endpoint Tween and procedural definitions (and keyframes, Timelines, Markers, pure
-# time mapping, and Value Tweens in later slices).
+# Tweens, keyframes, procedural definitions, and once playback time mapping.
 add_library(twink_evaluation
     src/evaluation/evaluation.cpp
+    src/evaluation/playback_time.cpp
     src/evaluation/procedural.cpp
 )
 add_library(twink::evaluation ALIAS twink_evaluation)
@@ -59,10 +59,10 @@ twink_apply_warnings(twink_evaluation)
 twink_apply_strict_settings(twink_evaluation)
 
 # Component 3: twink::twink (full library)
-# Depends on twink::evaluation -> twink::math. Buildable shell until playback
-# (Players, Bindings, Events/Callbacks, Managers) lands in later slices.
+# Standalone Players and lifecycle Events. Depends on twink::evaluation -> twink::math.
 add_library(twink
     src/twink/twink.cpp
+    src/twink/player_transport.cpp
 )
 add_library(twink::twink ALIAS twink)
 set_target_properties(twink PROPERTIES EXPORT_NAME twink)

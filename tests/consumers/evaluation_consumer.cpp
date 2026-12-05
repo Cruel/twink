@@ -10,6 +10,7 @@
 #include <twink/evaluation.hpp>
 
 #include "../test_helpers.hpp"
+#include "once_mapping_cases.hpp"
 
 int main() {
     using twink::ContractDefinitionBuilder;
@@ -62,6 +63,57 @@ int main() {
     require(buffer.read(h_visible).value() == true, "visible true at end");
     require(buffer.read(h_optional).is_present() && buffer.read(h_optional).value() == 42,
             "optional 42 at end");
+
+    using namespace twink::evaluation;
+    using twink_test::duration_ns;
+    using twink_test::ns;
+    for (const auto& test : twink_test::once_mapping_cases) {
+        const auto mapped = map_once({duration_ns(test.duration), duration_ns(test.initial_delay)}, {ns(test.coordinate), 0},
+                                     test.direction, test.direction);
+        require(mapped.has_value(), "once mapping accepts signed coordinate");
+        require(mapped.value().local_time == ns(test.local_time) &&
+                    mapped.value().direction == test.direction && mapped.value().iteration == 0 &&
+                    mapped.value().phase == test.phase && mapped.value().progress == test.progress,
+                "once mapping matches reference position and phase");
+    }
+
+    const auto half = std::uint32_t{1} << 31;
+    const auto before_reverse_activation =
+        map_once({duration_ns(8), duration_ns(3)}, {ns(-3), half}, Direction::Reverse, Direction::Reverse);
+    require(before_reverse_activation.value().phase == PlaybackPhase::Delayed &&
+                before_reverse_activation.value().local_time == ns(8),
+            "reverse traversal holds its local endpoint during scaled delay");
+    const auto reverse_activation =
+        map_once({duration_ns(8), duration_ns(3)}, {ns(-3), 0}, Direction::Reverse, Direction::Reverse);
+    require(reverse_activation.value().phase == PlaybackPhase::Active &&
+                reverse_activation.value().local_time == ns(8),
+            "reverse traversal activates at exact delay boundary");
+    const auto delayed_instant =
+        map_once({duration_ns(0), duration_ns(3)}, {ns(2), 0}, Direction::Forward, Direction::Forward);
+    require(delayed_instant.value().phase == PlaybackPhase::Delayed && delayed_instant.value().progress == 0.0,
+            "delayed instant has no progress yet");
+    const auto instant_activation =
+        map_once({duration_ns(0), duration_ns(3)}, {ns(3), 0}, Direction::Forward, Direction::Forward);
+    require(instant_activation.value().phase == PlaybackPhase::Completed &&
+                instant_activation.value().progress == 1.0,
+            "instant settles at activation boundary");
+    const auto invalid_policy =
+        map_once({duration_ns(Time::max().nanoseconds()), duration_ns(1)}, {},
+                 Direction::Forward, Direction::Forward);
+    require(!invalid_policy && invalid_policy.error() == twink::ErrorCode::TimeOverflow,
+            "unrepresentable schedule is rejected");
+
+    const auto invalid_direction =
+        map_once({duration_ns(8)}, {}, Direction::Forward, static_cast<Direction>(42));
+    require(!invalid_direction && invalid_direction.error() == twink::ErrorCode::InvalidArgument,
+            "invalid direction is rejected");
+
+    const auto easing = Tween<double>::create(0.0, 1.0, duration_ns(8), Easing(EasingPreset::BackOut)).value();
+    const auto overshooting_time =
+        map_once({duration_ns(8)}, {ns(5), 0}, Direction::Forward, Direction::Forward);
+    require(overshooting_time.value().progress == 0.625 &&
+                easing.sample(overshooting_time.value().local_time).value() > 1.0,
+            "mapping reports local progress independently of overshooting eased samples");
 
     std::cout << "twink_evaluation_consumer passed\n";
     return 0;

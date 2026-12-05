@@ -30,6 +30,7 @@ enum class ErrorCode : std::uint16_t {
     TypeMismatch,
     NoValidSample,
     AllocationFailed,
+    EventCapacityExceeded,
 };
 
 struct Error {

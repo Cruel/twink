@@ -6,6 +6,7 @@
 #include <twink/math.hpp>
 #include <twink/evaluation/definition.hpp>
 #include <twink/evaluation/keyframe.hpp>
+#include <twink/evaluation/playback_time.hpp>
 #include <twink/evaluation/procedural.hpp>
 #include <twink/evaluation/sample.hpp>
 #include <twink/evaluation/tween.hpp>
