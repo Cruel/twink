@@ -45,10 +45,11 @@ twink_apply_strict_settings(twink_math)
 
 # Component 2: twink::evaluation
 # Pure Animation Definitions, non-RTTI erasure seam, OutputLayout/EvaluationBuffer,
-# Tweens, keyframes, procedural definitions, Timelines, and once playback time mapping.
+# Tweens, keyframes, procedural definitions, Timelines, playback-policy time mapping and Marker traversal.
 add_library(twink_evaluation
     src/evaluation/evaluation.cpp
     src/evaluation/playback_time.cpp
+    src/evaluation/playback_traversal.cpp
     src/evaluation/procedural.cpp
     src/evaluation/timeline.cpp
 )
@@ -164,6 +165,18 @@ if(TWINK_BUILD_TESTS)
     twink_apply_strict_settings(twink_evaluation_consumer)
     add_test(NAME twink_evaluation_consumer COMMAND twink_evaluation_consumer)
 
+    add_executable(twink_playback_evaluation_tests tests/playback_evaluation_tests.cpp)
+    target_link_libraries(twink_playback_evaluation_tests PRIVATE twink::evaluation)
+    twink_apply_warnings(twink_playback_evaluation_tests)
+    twink_apply_strict_settings(twink_playback_evaluation_tests)
+    add_test(NAME twink_playback_evaluation_tests COMMAND twink_playback_evaluation_tests)
+
+    add_executable(twink_playback_player_tests tests/playback_player_tests.cpp)
+    target_link_libraries(twink_playback_player_tests PRIVATE twink::twink)
+    twink_apply_warnings(twink_playback_player_tests)
+    twink_apply_strict_settings(twink_playback_player_tests)
+    add_test(NAME twink_playback_player_tests COMMAND twink_playback_player_tests)
+
     add_executable(twink_full_consumer tests/consumers/full_consumer.cpp)
     target_link_libraries(twink_full_consumer PRIVATE twink::twink)
     twink_apply_warnings(twink_full_consumer)
@@ -220,6 +233,8 @@ twink_record_strict_report(
     twink_math_consumer
     twink_evaluation_consumer
     twink_full_consumer
+    twink_playback_evaluation_tests
+    twink_playback_player_tests
     twink_pure_evaluation_example
     twink_procedural_example
     twink_keyframe_scrubbing_example

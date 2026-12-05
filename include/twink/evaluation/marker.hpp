@@ -40,6 +40,34 @@ private:
     std::shared_ptr<const void> payload_;
 };
 
+namespace detail {
+
+// Shared indexed Marker traversal for both local and playback-policy queries.
+inline std::size_t marker_lower(const std::vector<Marker>& markers, Time time) noexcept {
+    return static_cast<std::size_t>(std::lower_bound(markers.begin(), markers.end(), time,
+        [](const Marker& marker, Time t) { return marker.time() < t; }) - markers.begin());
+}
+inline std::size_t marker_upper(const std::vector<Marker>& markers, Time time) noexcept {
+    return static_cast<std::size_t>(std::upper_bound(markers.begin(), markers.end(), time,
+        [](Time t, const Marker& marker) { return t < marker.time(); }) - markers.begin());
+}
+template <typename Visit>
+void visit_marker_indices(const std::vector<Marker>& markers, std::size_t first, std::size_t last,
+                          bool reverse, Visit visit) noexcept {
+    if (!reverse) {
+        for (auto i = first; i < last; ++i) visit(i);
+    } else {
+        while (last > first) {
+            auto begin = last - 1;
+            while (begin > first && markers[begin - 1].time() == markers[last - 1].time()) --begin;
+            for (auto i = begin; i < last; ++i) visit(i);
+            last = begin;
+        }
+    }
+}
+
+} // namespace detail
+
 class MarkerCrossings {
 public:
     explicit MarkerCrossings(std::size_t capacity) : indices_(capacity) {}
@@ -108,16 +136,8 @@ public:
         return collect(lower(time), upper(time), false, output);
     }
 private:
-    std::size_t lower(Time time) const noexcept {
-        const auto& m = markers();
-        return static_cast<std::size_t>(std::lower_bound(m.begin(), m.end(), time,
-            [](const Marker& marker, Time t) { return marker.time() < t; }) - m.begin());
-    }
-    std::size_t upper(Time time) const noexcept {
-        const auto& m = markers();
-        return static_cast<std::size_t>(std::upper_bound(m.begin(), m.end(), time,
-            [](Time t, const Marker& marker) { return t < marker.time(); }) - m.begin());
-    }
+    std::size_t lower(Time time) const noexcept { return detail::marker_lower(markers(), time); }
+    std::size_t upper(Time time) const noexcept { return detail::marker_upper(markers(), time); }
     Result<void> collect(std::size_t first, std::size_t last, bool reverse,
                          MarkerCrossings& output) const noexcept {
         output.valid_ = false;
@@ -127,16 +147,9 @@ private:
         if (output.required_ > output.capacity())
             return Result<void>::err(ErrorCode::EventCapacityExceeded, "Marker crossing capacity exceeded.");
         output.owner_ = markers_;
-        if (!reverse) {
-            for (auto i = first; i < last; ++i) output.indices_[output.count_++] = i;
-        } else {
-            while (last > first) {
-                auto begin = last - 1;
-                while (begin > first && markers()[begin - 1].time() == markers()[last - 1].time()) --begin;
-                for (auto i = begin; i < last; ++i) output.indices_[output.count_++] = i;
-                last = begin;
-            }
-        }
+        detail::visit_marker_indices(markers(), first, last, reverse, [&](std::size_t index) {
+            output.indices_[output.count_++] = index;
+        });
         output.valid_ = true;
         return Result<void>::ok();
     }

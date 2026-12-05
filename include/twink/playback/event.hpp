@@ -5,18 +5,23 @@
 
 #include <cstddef>
 
-#include <twink/evaluation/playback_time.hpp>
+#include <twink/evaluation/playback_traversal.hpp>
 #include <twink/math/error.hpp>
 
 namespace twink {
 
-enum class EventKind { Started, Updated, Paused, Resumed, Reversed, Completed, Cancelled };
+enum class EventKind { Started, Updated, Paused, Resumed, Reversed, Completed, Cancelled, Repeated, Marker };
 enum class CompletionReason { None, Natural, Forced };
 
 struct Event {
     EventKind kind = EventKind::Started;
     evaluation::MappedTime position{};
     CompletionReason completion = CompletionReason::None;
+    // Non-null only for Marker Events. Borrowed from the retained definition.
+    const Marker* marker = nullptr;
+    // Exact signed transport coordinate of the observation. Boundary/Marker
+    // events occur at canonical whole ticks; lifecycle events retain carry.
+    ScaledCoordinate coordinate{};
 };
 
 // Caller-owned writable storage. Only the first EventBatch::size() entries are

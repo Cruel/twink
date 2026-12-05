@@ -31,6 +31,7 @@ enum class ErrorCode : std::uint16_t {
     NoValidSample,
     AllocationFailed,
     EventCapacityExceeded,
+    EventCountOverflow,
 };
 
 struct Error {

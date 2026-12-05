@@ -4,10 +4,12 @@
 #pragma once
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <utility>
 
 #include <twink/evaluation/definition.hpp>
+#include <twink/evaluation/detail/traversal.hpp>
 #include <twink/playback/detail/player_transport.hpp>
 
 namespace twink {
@@ -25,6 +27,10 @@ public:
 
     const TypedDefinition<T>& definition() const noexcept { return definition_; }
     const Sample<T>& current() const noexcept { return *current_; }
+    const MarkerTrack& markers() const noexcept {
+        static const MarkerTrack empty;
+        return empty;
+    }
 
     Result<void> evaluate(Time time) noexcept {
         auto sample = definition_.sample(time);
@@ -62,6 +68,7 @@ public:
 
     const HeterogeneousDefinition& definition() const noexcept { return definition_; }
     const EvaluationBuffer& current() const noexcept { return current_; }
+    const MarkerTrack& markers() const noexcept { return definition_.marker_track(); }
 
     Result<void> evaluate(Time time) noexcept {
         const auto result = definition_.evaluate(time, scratch_);
@@ -83,19 +90,26 @@ private:
 
 } // namespace detail
 
-// Independent once playback over a retained immutable Animation Definition.
+// Independent playback over a retained immutable Animation Definition.
 // Pure arbitrary-time queries remain available through definition().
 template <typename Definition>
 class Player {
 public:
     static Result<Player> create(Definition definition, Duration initial_delay = Duration::zero()) {
+        const auto end = definition.duration().as_time();
+        return create(std::move(definition), evaluation::PlaybackPolicy{Time::zero(), end, initial_delay});
+    }
+
+    static Result<Player> create(Definition definition, evaluation::PlaybackPolicy policy) {
         if (!definition.valid()) {
             return Result<Player>::err(ErrorCode::InvalidDefinition, "Player requires a valid definition.");
         }
-        const evaluation::OncePlayback policy{definition.duration(), initial_delay};
-        const auto span = policy.span();
-        if (!span) {
-            return Result<Player>::err(span.error());
+        if (policy.end > definition.duration().as_time()) {
+            return Result<Player>::err(ErrorCode::InvalidArgument, "Playback range exceeds the definition.");
+        }
+        const auto validated = policy.validate();
+        if (!validated) {
+            return Result<Player>::err(validated.error());
         }
         auto samples = detail::PlayerSamples<Definition>::prepare(std::move(definition));
         if (!samples) {
@@ -108,10 +122,29 @@ public:
     FixedRate rate() const noexcept { return transport_.rate(); }
     const evaluation::MappedTime& position() const noexcept { return transport_.position(); }
     const Definition& definition() const noexcept { return samples_.definition(); }
+    evaluation::PlaybackPolicy policy() const noexcept { return transport_.policy(); }
+    ScaledCoordinate coordinate() const noexcept { return transport_.coordinate(); }
+    evaluation::Direction orientation() const noexcept { return transport_.orientation(); }
+    evaluation::Direction travel_direction() const noexcept { return transport_.travel_direction(); }
+
+    // Policy changes require an inactive Player; commit an idle preview
+    // clamped to the new range. Play/Restart will begin a new traversal.
+    EventBatch set_policy(evaluation::PlaybackPolicy policy) noexcept {
+        if (policy.end > definition().duration().as_time())
+            return EventBatch(0, {ErrorCode::InvalidArgument, "Playback range exceeds the definition."});
+        return apply({}, [policy](auto& next) { return next.set_policy(policy); });
+    }
+    EventBatch set_range(Time start, Time end) noexcept {
+        auto selected = policy();
+        selected.start = start;
+        selected.end = end;
+        return set_policy(selected);
+    }
 
     // Typed Players expose a Sample<T> and heterogeneous Players expose an
     // EvaluationBuffer. Value references last until a sample is replaced or
-    // the Player is destroyed.
+    // the Player is destroyed. Marker Event pointers remain valid while the
+    // originating immutable definition (or a copy) is retained.
     const auto& current_sample() const noexcept { return samples_.current(); }
 
     // A direction change during a traversal requires room for Reversed.
@@ -133,9 +166,14 @@ public:
         return apply(output, [](auto& next) { return next.cancel(); });
     }
 
-    // Settles a playing or paused traversal at the endpoint in its current direction.
-    EventBatch finish(EventBuffer output) noexcept {
-        return apply(output, [](auto& next) { return next.finish(); });
+    // Settles a playing or paused traversal in its current schedule direction.
+    // Infinite playback requires an explicit terminal iteration. SkipMarkers
+    // bypasses traversal; TraverseMarkers includes intervening lifecycle boundaries.
+    EventBatch finish(EventBuffer output, FinishMode mode = FinishMode::SkipMarkers,
+                      std::optional<std::uint64_t> terminal_iteration = std::nullopt) noexcept {
+        return apply(output, [mode, terminal_iteration](auto& next) {
+            return next.finish(mode, terminal_iteration);
+        });
     }
 
     EventBatch pause(EventBuffer output) noexcept {
@@ -153,7 +191,27 @@ public:
     // starts a new traversal using the configured rate.
     // An invalid time or failed sample preserves the committed state.
     EventBatch seek(Time local_time) noexcept {
-        return apply({}, [local_time](auto& next) { return next.seek(local_time); });
+        return seek(local_time, position().iteration);
+    }
+
+    EventBatch seek(Time local_time, SeekMode mode, EventBuffer output = {}) noexcept {
+        return seek(local_time, position().iteration, mode, output);
+    }
+
+    // An explicit iteration disambiguates repeated local times. Traversal
+    // uses the coordinate interval, excluding the departure as usual.
+    EventBatch seek(Time local_time, std::uint64_t iteration, SeekMode mode = SeekMode::Silent,
+                    EventBuffer output = {}) noexcept {
+        return apply(output, [local_time, iteration, mode](auto& next) {
+            return next.seek(local_time, iteration, mode);
+        });
+    }
+
+    EventBatch seek_transport(Time coordinate, SeekMode mode = SeekMode::Silent,
+                              EventBuffer output = {}) noexcept {
+        return apply(output, [coordinate, mode](auto& next) {
+            return next.seek_transport({coordinate, 0}, mode);
+        });
     }
 
     EventBatch advance(Time delta, EventBuffer output) noexcept {
@@ -161,7 +219,7 @@ public:
     }
 
 private:
-    Player(detail::PlayerSamples<Definition> samples, evaluation::OncePlayback policy)
+    Player(detail::PlayerSamples<Definition> samples, evaluation::PlaybackPolicy policy)
         : samples_(std::move(samples)), transport_(policy) {}
 
     template <typename Operation>
@@ -178,20 +236,48 @@ private:
             return EventBatch(0, result.error());
         }
         const auto& update = result.value();
-        if (update.count > output.capacity) {
-            return EventBatch(update.count, {ErrorCode::EventCapacityExceeded, "Event storage is too small."});
+        using evaluation::detail::TraversalPlan;
+        std::optional<TraversalPlan> traversal;
+        auto count = update.count;
+        if (update.traversal) {
+            auto prepared = TraversalPlan::prepare(samples_.markers(), next.policy(), *update.traversal,
+                true, update.min_iteration, update.max_iteration);
+            if (!prepared) return EventBatch(0, prepared.error());
+            if (prepared.value().count() > std::numeric_limits<std::size_t>::max() - count)
+                return EventBatch(0, {ErrorCode::EventCountOverflow, "Event count overflow."});
+            count += prepared.value().count();
+            traversal.emplace(std::move(prepared).value());
+        }
+        if (count > output.capacity) {
+            return EventBatch(count, {ErrorCode::EventCapacityExceeded, "Event storage is too small."});
         }
         if (update.evaluate) {
             const auto evaluated = samples_.evaluate(next.position().local_time);
-            if (!evaluated) {
-                return EventBatch(0, evaluated.error());
-            }
+            if (!evaluated) return EventBatch(0, evaluated.error());
         }
         transport_ = next;
-        if (update.count != 0) {
-            std::copy_n(update.events.begin(), update.count, output.data);
+        auto* destination = output.data;
+        const auto append_lifecycle = [&] {
+            if (update.count != 0) {
+                std::copy_n(update.events.begin(), update.count, destination);
+                for (std::size_t i = 0; i < update.count; ++i)
+                    destination[i].coordinate = next.coordinate();
+                destination += update.count;
+            }
+        };
+        if (update.events_first) append_lifecycle();
+        if (traversal) {
+            traversal->emit(&destination, [](void* context, const evaluation::detail::TraversalObservation& item) noexcept {
+                auto& dest = *static_cast<Event**>(context);
+                using evaluation::detail::TraversalKind;
+                const auto kind = item.kind == TraversalKind::Marker ? EventKind::Marker
+                    : item.kind == TraversalKind::Repeated ? EventKind::Repeated : EventKind::Reversed;
+                *dest++ = {kind, item.crossing.position, CompletionReason::None, item.crossing.marker,
+                           {item.crossing.transport_time, 0}};
+            });
         }
-        return EventBatch(update.count);
+        if (!update.events_first) append_lifecycle();
+        return EventBatch(count);
     }
 
     detail::PlayerSamples<Definition> samples_;

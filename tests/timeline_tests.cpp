@@ -382,7 +382,14 @@ void marker_queries() {
     const auto before = allocations.load(std::memory_order_relaxed);
     for (int i = 0; i < 100; ++i)
         require(track.crossings(ns(6), ns(0), all).has_value() && all.size() == 3, "reusable marker query");
-    require(allocations.load(std::memory_order_relaxed) == before, "marker query allocates no memory");
+    evaluation::MarkerCrossing repeated[12]{};
+    const evaluation::PlaybackPolicy policy{ns(0), ns(6), {}, {}, 3};
+    for (int i = 0; i < 100; ++i) {
+        const auto batch = evaluation::playback_crossings(track, policy, {{ns(0), 0}, {ns(18), 0},
+            evaluation::Direction::Forward, true}, {repeated, 12});
+        require(batch && batch.size() == 12, "reusable repeated Marker query");
+    }
+    require(allocations.load(std::memory_order_relaxed) == before, "local and repeated Marker queries allocate no memory");
     t = {};
     root = {};
     inner = {};
