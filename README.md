@@ -1,94 +1,99 @@
 # twink
 
-`twink` is a dependency-free C++17 tweening library for user-defined object properties. It provides a small tween manager, easing functions, callbacks, delays, repeats, and yoyo playback without depending on any game engine, renderer, UI toolkit, or asset system.
+`twink` is a dependency-free C++17 value animation library designed to work without RTTI or C++ exceptions. It separates immutable, seekable **Animation Definitions** from playback, property bindings, and reactive motion, with independently consumable CMake components.
 
-Users keep ownership of their domain types and define accessors that read and write float properties.
+See [CONTEXT.md](CONTEXT.md) for domain terminology and [docs/adr/](docs/adr/) for architecture decision records.
+
+## Modular Components
+
+Dependencies flow strictly downward: `twink::twink` → `twink::evaluation` → `twink::math` (never the reverse).
+
+- **`twink::math`** (`<twink/math.hpp>`):
+  - Canonical signed 64-bit nanosecond `Time` and nonnegative `Duration` with checked `std::chrono` conversion (rounded toward zero; rejects non-finite, negative durations/deltas, and overflow without UB).
+  - Structured, exception-free `ErrorCode`, `Error`, and `Result<T>`.
+  - Checked signed 64-bit Q31.32 fixed-point `FixedRate` (32 fractional bits; zero allowed, nonzero quantized-to-zero rejected) and atomic `ScaledCoordinate` advancement using Euclidean fractional carry (floor whole nanoseconds, nonnegative remainder) with portable 128-bit overflow checks and no commit on failure.
+  - All 31 built-in `EasingPreset` equations evaluated in double precision (with float convenience overloads, exact endpoints, and preserved intentional overshoot), validated `CubicBezierEasing` (double-precision inversion, `x1`/`x2` in `[0, 1]`, unrestricted `y1`/`y2`), and `Easing` value wrapper.
+  - `LinearInterpolation` (`float`, `double`, fixed-size `std::array<float/double, N>`), `DiscreteInterpolation` (`RightContinuous` default, `LeftContinuous` optional), custom interpolation policies receiving unclamped eased progress, `lerp`, and eased range `remap`.
+  - *(Future slices add curves/paths in #4 and reactive damping/springs in #6.)*
+- **`twink::evaluation`** (`<twink/evaluation.hpp>`):
+  - Pure, allocation-free two-endpoint `Tween<T, Policy>` (arbitrary-time sampling; nonzero duration holds endpoints outside `[0, duration]`; zero duration returns source before `0` and destination at/after `0`; no clock, callbacks, manager, or target writes).
+  - Shared Animation Definition contract and non-RTTI type-erasure seam: `TypeId` (exact within a single linked-program boundary; cross-module shared visibility is required for independently loaded dynamic modules), `TypeOps`, `Sample<T>` / `SampleRef<T>` (distinct present value vs. successful absence vs. structured error), `TypedDefinition<T>`, `OutputLayout` / `LayoutId` / `ChannelHandle<T>`, reusable aligned `EvaluationBuffer` (nontrivial over-aligned custom types, stale-presence clearing, all-or-nothing error invalidation), `HeterogeneousDefinition`, and the minimal `ContractDefinitionBuilder` fixture.
+  - *(Future slices add Keyframe Tracks in #3, Value Tweens in #5, Procedural definitions in #7, Timelines & Markers in #8–#9, and pure playback-policy mapping/crossing queries in #10–#11.)*
+- **`twink::twink`** (`<twink/twink.hpp>`):
+  - Full library target (currently a buildable shell over `twink::evaluation` until Players, Bindings, Callbacks, and Managers land in #10–#13).
+
+## Example
 
 ```cpp
-#include <twink/twink.hpp>
-
-struct Transform {
-    float x = 0.0f;
-    float y = 0.0f;
-};
-
-struct TransformAccessor {
-    enum Property { Position };
-
-    int getValues(Transform& target, int property, float* values) {
-        if (property == Position) {
-            values[0] = target.x;
-            values[1] = target.y;
-            return 2;
-        }
-        return 0;
-    }
-
-    void setValues(Transform& target, int property, const float* values) {
-        if (property == Position) {
-            target.x = values[0];
-            target.y = values[1];
-        }
-    }
-};
+#include <array>
+#include <chrono>
+#include <twink/evaluation.hpp>
 
 int main() {
-    twink::TweenManager manager;
-    Transform transform;
+    auto dur = twink::Duration::from_chrono(std::chrono::milliseconds(500)).value();
+    auto curve = twink::CubicBezierEasing::create(0.25, 0.1, 0.25, 1.0).value();
 
-    twink::Tween::to<Transform, TransformAccessor>(transform, TransformAccessor::Position, 0.5f)
-        .target(100.0f, 200.0f)
-        .ease(twink::TweenEquations::easeInOutLinear)
-        .start(manager);
+    auto pos = twink::Tween<std::array<double, 2>>::create(
+        {0.0, 0.0}, {100.0, 200.0}, dur, twink::Easing(curve)).value();
 
-    manager.update(0.25f);
-    manager.update(0.25f);
+    auto mid = pos.sample(twink::Time::from_chrono(std::chrono::milliseconds(250)).value());
+    if (mid.is_present()) {
+        // mid.value()[0], mid.value()[1]
+    }
 }
 ```
 
-Objects can also implement `twink::Tweenable` directly, which preserves the old three-argument factory shape:
+See [examples/pure_evaluation.cpp](examples/pure_evaluation.cpp) for a complete runnable example using `ContractDefinitionBuilder` and reusable `EvaluationBuffer`.
 
-```cpp
-twink::Tween::to(object, PropertyId, 0.5f).target(1.0f).start(manager);
+## Building and Strict Mode (`TWINK_STRICT=ON`)
+
+Every slice is verified with strict C++17 (required, no compiler extensions), disabled RTTI, and disabled exceptions:
+
+```bash
+cmake -S . -B build -DTWINK_STRICT=ON -DTWINK_BUILD_TESTS=ON -DTWINK_BUILD_EXAMPLES=ON -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --config Debug
+ctest --test-dir build -C Debug --output-on-failure
 ```
 
-## CMake
+When `TWINK_STRICT=ON`:
 
-Using `FetchContent` directly from GitHub:
+- Supported toolchains enforce `CXX_STANDARD 17`, `CXX_STANDARD_REQUIRED ON`, `CXX_EXTENSIONS OFF`, plus compiler-appropriate flags (`-fno-rtti -fno-exceptions` for GCC/Clang/AppleClang/Emscripten; `/permissive- /GR- /EHs-c- /Zc:__cplusplus -D_HAS_EXCEPTIONS=0` for MSVC/clang-cl) across every Twink target, test, example, and in-tree consumer.
+- Unsupported toolchains fail CMake configuration with a diagnostic rather than silently ignoring `TWINK_STRICT=ON`.
+- Resolved per-target flags are generated to `<build>/twink_strict_flags.txt` (and actual invocations can be verified via `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`), while compile-time/runtime witnesses (`twink::BuildConfig`, `twink::math_build_info()`, `twink::evaluation_build_info()`, `twink::twink_build_info()`) verify that the compiler actually disabled RTTI and exceptions under exact C++17.
+- Independently configured consumers linking an installed Twink package must enforce and verify strict flags in their own CMake build (see [tests/standalone_consumer/CMakeLists.txt](tests/standalone_consumer/CMakeLists.txt)); linking an exported target alone does not enforce consumer compiler flags.
 
-```cmake
-include(FetchContent)
+## CMake Consumption
 
-FetchContent_Declare(
-    twink
-    GIT_REPOSITORY https://github.com/Cruel/twink.git
-    GIT_TAG main
-)
-FetchContent_MakeAvailable(twink)
-
-target_link_libraries(my_app PRIVATE twink::twink)
-```
-
-Using `add_subdirectory`:
+Using `FetchContent`, `add_subdirectory`, or an installed package (`find_package(twink CONFIG REQUIRED)`), link only the component you need:
 
 ```cmake
-add_subdirectory(twink)
-target_link_libraries(my_app PRIVATE twink::twink)
-```
+# Math-only consumer (no evaluation or playback linkage)
+target_link_libraries(my_math_app PRIVATE twink::math)
 
-Using an installed package:
+# Evaluation-only consumer (depends on twink::math; no playback linkage)
+target_link_libraries(my_eval_app PRIVATE twink::evaluation)
 
-```cmake
-find_package(twink CONFIG REQUIRED)
+# Full library consumer
 target_link_libraries(my_app PRIVATE twink::twink)
 ```
 
 Options:
 
-- `TWINK_BUILD_TESTS`
-- `TWINK_BUILD_EXAMPLES`
-- `TWINK_INSTALL`
+- `TWINK_STRICT` (default `OFF`): enforce strict C++17 (no extensions), no-RTTI, and no-exceptions settings.
+- `TWINK_BUILD_TESTS` (default `OFF`): build unit tests and independent component consumer tests.
+- `TWINK_BUILD_EXAMPLES` (default `OFF`): build runnable examples.
+- `TWINK_INSTALL` (default `ON`): install library targets, headers, and CMake config files.
 
-## Status
+## Cutover Status & Former Playback Test Coverage
 
-The current implementation provides basic tweens, `from`/`to`/`set`/`mark`, callbacks, delay, repeat, yoyo, pause/resume/kill, multi-value properties, easing equations, and path/waypoint support. Timeline composition is not implemented yet. The planned general-purpose animation API is specified in [issue #1](https://github.com/Cruel/twink/issues/1).
+Issue #2 performs a green cutover from the legacy 0.1 property-tween API to the modular C++17 math and evaluation foundation without keeping legacy compatibility shims. Behavioral coverage from the former `tests/twink_tests.cpp` is tracked across slices as follows:
+
+| Former 0.1 test coverage | Tracking slice |
+| --- | --- |
+| Easing equations vs. independent mathematical references | **#2 (delivered & expanded to all 31 presets + cubic Bézier)** |
+| Scalar & multi-value (`float[2]`) interpolation | **#2 (pure `Tween<double>` / `Tween<std::array<float, N>>`)**; property binding in **#12** |
+| Self-contained interruptible scalar value transition | **#5** (`Value Tween`) |
+| Standalone deterministic playback & exact completion | **#10** (`Player`) |
+| Delays, repeats, and ping-pong / yoyo traversal | **#11** (playback traversal, looping, Markers) |
+| Managed lifecycle, auto-removal, and property bindings | **#12** (Bindings & Manager) |
+| Completion callbacks & safe chaining | **#13** (Callback delivery) |

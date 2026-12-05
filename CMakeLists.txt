@@ -1,50 +1,131 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(twink VERSION 0.1.0 LANGUAGES CXX)
+project(twink VERSION 0.2.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/TwinkStrict.cmake)
 
+option(TWINK_STRICT "Enforce strict C++17 (no extensions), no-RTTI, and no-exceptions settings" OFF)
 option(TWINK_BUILD_TESTS "Build twink tests" OFF)
 option(TWINK_BUILD_EXAMPLES "Build twink examples" OFF)
 option(TWINK_INSTALL "Install twink targets and package files" ON)
 
-add_library(twink
-    src/base_tween.cpp
-    src/easing.cpp
-    src/timeline.cpp
-    src/tween.cpp
-    src/tween_manager.cpp
-)
-add_library(twink::twink ALIAS twink)
+twink_configure_strict_toolchain()
 
-target_compile_features(twink PUBLIC cxx_std_17)
-target_include_directories(twink
+function(twink_apply_warnings target_name)
+    if(MSVC OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        target_compile_options(${target_name} PRIVATE /W4)
+    else()
+        target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endfunction()
+
+# Component 1: twink::math
+# Canonical time, structured errors, fixed-point rate scaling, easing, curves,
+# range remapping, interpolation (and reactive primitives in later slices).
+add_library(twink_math
+    src/math/config.cpp
+    src/math/time.cpp
+    src/math/easing.cpp
+)
+add_library(twink::math ALIAS twink_math)
+set_target_properties(twink_math PROPERTIES EXPORT_NAME math)
+
+target_compile_features(twink_math PUBLIC cxx_std_17)
+target_include_directories(twink_math
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
+twink_apply_warnings(twink_math)
+twink_apply_strict_settings(twink_math)
 
-if(MSVC)
-    target_compile_options(twink PRIVATE /W4)
-else()
-    target_compile_options(twink PRIVATE -Wall -Wextra -Wpedantic)
-endif()
+# Component 2: twink::evaluation
+# Pure Animation Definitions, non-RTTI erasure seam, OutputLayout/EvaluationBuffer,
+# pure two-endpoint Tween (and keyframes, procedural, Timelines, Markers, pure
+# time mapping, and Value Tweens in later slices).
+add_library(twink_evaluation
+    src/evaluation/evaluation.cpp
+)
+add_library(twink::evaluation ALIAS twink_evaluation)
+set_target_properties(twink_evaluation PROPERTIES EXPORT_NAME evaluation)
+
+target_link_libraries(twink_evaluation PUBLIC twink_math)
+target_compile_features(twink_evaluation PUBLIC cxx_std_17)
+twink_apply_warnings(twink_evaluation)
+twink_apply_strict_settings(twink_evaluation)
+
+# Component 3: twink::twink (full library)
+# Depends on twink::evaluation -> twink::math. Buildable shell until playback
+# (Players, Bindings, Events/Callbacks, Managers) lands in later slices.
+add_library(twink
+    src/twink/twink.cpp
+)
+add_library(twink::twink ALIAS twink)
+set_target_properties(twink PROPERTIES EXPORT_NAME twink)
+
+target_link_libraries(twink PUBLIC twink_evaluation)
+target_compile_features(twink PUBLIC cxx_std_17)
+twink_apply_warnings(twink)
+twink_apply_strict_settings(twink)
 
 if(TWINK_BUILD_TESTS)
     enable_testing()
-    add_executable(twink_tests tests/twink_tests.cpp)
-    target_link_libraries(twink_tests PRIVATE twink::twink)
-    add_test(NAME twink_tests COMMAND twink_tests)
+
+    add_executable(twink_math_tests tests/math_tests.cpp)
+    target_link_libraries(twink_math_tests PRIVATE twink::math)
+    twink_apply_warnings(twink_math_tests)
+    twink_apply_strict_settings(twink_math_tests)
+    add_test(NAME twink_math_tests COMMAND twink_math_tests)
+
+    add_executable(twink_evaluation_tests tests/evaluation_tests.cpp)
+    target_link_libraries(twink_evaluation_tests PRIVATE twink::evaluation)
+    twink_apply_warnings(twink_evaluation_tests)
+    twink_apply_strict_settings(twink_evaluation_tests)
+    add_test(NAME twink_evaluation_tests COMMAND twink_evaluation_tests)
+
+    add_executable(twink_math_consumer tests/consumers/math_consumer.cpp)
+    target_link_libraries(twink_math_consumer PRIVATE twink::math)
+    twink_apply_warnings(twink_math_consumer)
+    twink_apply_strict_settings(twink_math_consumer)
+    add_test(NAME twink_math_consumer COMMAND twink_math_consumer)
+
+    add_executable(twink_evaluation_consumer tests/consumers/evaluation_consumer.cpp)
+    target_link_libraries(twink_evaluation_consumer PRIVATE twink::evaluation)
+    twink_apply_warnings(twink_evaluation_consumer)
+    twink_apply_strict_settings(twink_evaluation_consumer)
+    add_test(NAME twink_evaluation_consumer COMMAND twink_evaluation_consumer)
+
+    add_executable(twink_full_consumer tests/consumers/full_consumer.cpp)
+    target_link_libraries(twink_full_consumer PRIVATE twink::twink)
+    twink_apply_warnings(twink_full_consumer)
+    twink_apply_strict_settings(twink_full_consumer)
+    add_test(NAME twink_full_consumer COMMAND twink_full_consumer)
 endif()
 
 if(TWINK_BUILD_EXAMPLES)
-    add_executable(twink_basic_transform examples/basic_transform.cpp)
-    target_link_libraries(twink_basic_transform PRIVATE twink::twink)
+    add_executable(twink_pure_evaluation_example examples/pure_evaluation.cpp)
+    target_link_libraries(twink_pure_evaluation_example PRIVATE twink::twink)
+    twink_apply_warnings(twink_pure_evaluation_example)
+    twink_apply_strict_settings(twink_pure_evaluation_example)
 endif()
 
+twink_record_strict_report(
+    "${CMAKE_CURRENT_BINARY_DIR}/twink_strict_flags.txt"
+    twink_math
+    twink_evaluation
+    twink
+    twink_math_tests
+    twink_evaluation_tests
+    twink_math_consumer
+    twink_evaluation_consumer
+    twink_full_consumer
+    twink_pure_evaluation_example
+)
+
 if(TWINK_INSTALL)
-    install(TARGETS twink
+    install(TARGETS twink_math twink_evaluation twink
         EXPORT TwinkTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

@@ -1,0 +1,281 @@
+// Copyright (c) 2026 Thomas Edvalson
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+#include <twink/math/config.hpp>
+#include <twink/math/easing.hpp>
+#include <twink/math/error.hpp>
+
+namespace twink {
+
+// Extension point for types supporting built-in linear interpolation.
+// Built-in support covers float, double, and fixed-size std::array of those types.
+template <typename T, typename Enable = void>
+struct LinearTraits {
+    static constexpr bool supported = false;
+};
+
+template <>
+struct LinearTraits<double> {
+    static constexpr bool supported = true;
+
+    static bool is_valid(double value) noexcept { return std::isfinite(value); }
+
+    static double interpolate(double from, double to, double progress) noexcept {
+        if (progress == 0.0) {
+            return from;
+        }
+        if (progress == 1.0) {
+            return to;
+        }
+        return from + (to - from) * progress;
+    }
+};
+
+template <>
+struct LinearTraits<float> {
+    static constexpr bool supported = true;
+
+    static bool is_valid(float value) noexcept { return std::isfinite(value); }
+
+    static float interpolate(float from, float to, double progress) noexcept {
+        if (progress == 0.0) {
+            return from;
+        }
+        if (progress == 1.0) {
+            return to;
+        }
+        const double a = static_cast<double>(from);
+        const double b = static_cast<double>(to);
+        return static_cast<float>(a + (b - a) * progress);
+    }
+};
+
+template <typename T, std::size_t N>
+struct LinearTraits<std::array<T, N>, std::enable_if_t<LinearTraits<T>::supported>> {
+    static constexpr bool supported = true;
+
+    static bool is_valid(const std::array<T, N>& value) noexcept {
+        for (std::size_t i = 0; i < N; ++i) {
+            if (!LinearTraits<T>::is_valid(value[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static std::array<T, N> interpolate(const std::array<T, N>& from,
+                                        const std::array<T, N>& to,
+                                        double progress) noexcept {
+        if (progress == 0.0) {
+            return from;
+        }
+        if (progress == 1.0) {
+            return to;
+        }
+        std::array<T, N> out{};
+        for (std::size_t i = 0; i < N; ++i) {
+            out[i] = LinearTraits<T>::interpolate(from[i], to[i], progress);
+        }
+        return out;
+    }
+};
+
+template <typename T>
+inline constexpr bool is_linear_interpolable_v = LinearTraits<T>::supported;
+
+struct LinearInterpolation {
+    template <typename T>
+    static constexpr bool supports() noexcept {
+        return LinearTraits<T>::supported;
+    }
+
+    template <typename T>
+    Result<void> validate(const T& from, const T& to) const noexcept {
+        if constexpr (!LinearTraits<T>::supported) {
+            return Result<void>::err(ErrorCode::UnsupportedPolicy,
+                                     "LinearInterpolation does not support this value type.");
+        } else {
+            if (!LinearTraits<T>::is_valid(from) || !LinearTraits<T>::is_valid(to)) {
+                return Result<void>::err(ErrorCode::NonFiniteValue,
+                                         "LinearInterpolation endpoints must be finite.");
+            }
+            return Result<void>::ok();
+        }
+    }
+
+    template <typename T>
+    T interpolate(const T& from, const T& to, double progress) const noexcept {
+        static_assert(LinearTraits<T>::supported,
+                      "LinearInterpolation requires a type with LinearTraits support.");
+        return LinearTraits<T>::interpolate(from, to, progress);
+    }
+};
+
+enum class DiscreteMode : std::uint8_t {
+    // Returns 'from' for progress < 1.0 and 'to' for progress >= 1.0.
+    RightContinuous = 0,
+    // Returns 'from' for progress <= 0.0 and 'to' for progress > 0.0.
+    LeftContinuous = 1,
+};
+
+struct DiscreteInterpolation {
+    DiscreteMode mode = DiscreteMode::RightContinuous;
+
+    template <typename T>
+    static constexpr bool supports() noexcept {
+        return true;
+    }
+
+    template <typename T>
+    Result<void> validate(const T&, const T&) const noexcept {
+        return Result<void>::ok();
+    }
+
+    template <typename T>
+    T interpolate(const T& from, const T& to, double progress) const noexcept {
+        if (mode == DiscreteMode::LeftContinuous) {
+            return (progress <= 0.0) ? from : to;
+        }
+        return (progress < 1.0) ? from : to;
+    }
+};
+
+namespace detail {
+
+template <typename Policy, typename T, typename = void>
+struct HasValidate : std::false_type {};
+
+template <typename Policy, typename T>
+struct HasValidate<
+    Policy,
+    T,
+    std::void_t<decltype(std::declval<const Policy&>().validate(std::declval<const T&>(),
+                                                                std::declval<const T&>()))>>
+    : std::true_type {};
+
+template <typename Policy, typename T, typename = void>
+struct HasSupports : std::false_type {};
+
+template <typename Policy, typename T>
+struct HasSupports<Policy, T, std::void_t<decltype(Policy::template supports<T>())>>
+    : std::true_type {};
+
+template <typename Policy, typename T>
+constexpr bool policy_supports_type() noexcept {
+    if constexpr (HasSupports<Policy, T>::value) {
+        return Policy::template supports<T>();
+    } else {
+        return true;
+    }
+}
+
+template <typename Policy, typename T>
+Result<void> validate_policy_endpoints(const Policy& policy, const T& from, const T& to) noexcept {
+    if constexpr (HasSupports<Policy, T>::value) {
+        if (!Policy::template supports<T>()) {
+            return Result<void>::err(ErrorCode::UnsupportedPolicy,
+                                     "Interpolation policy does not support this value type.");
+        }
+    }
+    if constexpr (HasValidate<Policy, T>::value) {
+        return policy.validate(from, to);
+    } else {
+        return Result<void>::ok();
+    }
+}
+
+template <typename Policy, typename T>
+Result<T> invoke_policy_interpolate(const Policy& policy,
+                                    const T& from,
+                                    const T& to,
+                                    double progress) noexcept {
+    if constexpr (!policy_supports_type<Policy, T>()) {
+        return Result<T>::err(ErrorCode::UnsupportedPolicy,
+                              "Interpolation policy does not support this value type.");
+    } else {
+        using Ret = decltype(policy.interpolate(from, to, progress));
+        if constexpr (std::is_same_v<Ret, Result<T>>) {
+            return policy.interpolate(from, to, progress);
+        } else {
+            return Result<T>::ok(policy.interpolate(from, to, progress));
+        }
+    }
+}
+
+} // namespace detail
+
+template <typename T>
+inline T lerp(const T& from, const T& to, double progress) noexcept {
+    static_assert(LinearTraits<T>::supported, "lerp requires a type with LinearTraits support.");
+    return LinearTraits<T>::interpolate(from, to, progress);
+}
+
+template <typename T>
+inline T discrete_interpolate(const T& from,
+                              const T& to,
+                              double progress,
+                              DiscreteMode mode = DiscreteMode::RightContinuous) noexcept {
+    return DiscreteInterpolation{mode}.interpolate(from, to, progress);
+}
+
+enum class ClampMode : std::uint8_t {
+    ClampInput = 0,
+    Unclamped = 1,
+};
+
+// Remaps `value` from [in_min, in_max] to [out_min, out_max] through `easing`
+// and `policy` in double precision. Clamps input normalized progress to [0, 1]
+// when ClampMode::ClampInput is selected, while passing unclamped eased progress
+// (including intentional overshoot) to the interpolation policy.
+template <typename T, typename Policy = LinearInterpolation>
+Result<T> remap(double value,
+                double in_min,
+                double in_max,
+                const T& out_min,
+                const T& out_max,
+                Easing easing = Easing{},
+                ClampMode clamp_mode = ClampMode::ClampInput,
+                const Policy& policy = Policy{}) noexcept {
+    if (!std::isfinite(value) || !std::isfinite(in_min) || !std::isfinite(in_max)) {
+        return Result<T>::err(ErrorCode::NonFiniteValue, "Remap input and domain bounds must be finite.");
+    }
+    if (in_min == in_max) {
+        return Result<T>::err(ErrorCode::DegenerateRange, "Remap input domain must have nonzero span.");
+    }
+    if (!easing.valid()) {
+        return Result<T>::err(ErrorCode::InvalidArgument, "Easing must be valid.");
+    }
+
+    const auto endpoints_ok = detail::validate_policy_endpoints(policy, out_min, out_max);
+    if (!endpoints_ok) {
+        return Result<T>::err(endpoints_ok.error());
+    }
+
+    double t = (value - in_min) / (in_max - in_min);
+    if (!std::isfinite(t)) {
+        return Result<T>::err(ErrorCode::NonFiniteValue, "Normalized remap progress overflowed.");
+    }
+    if (clamp_mode == ClampMode::ClampInput) {
+        if (t < 0.0) {
+            t = 0.0;
+        } else if (t > 1.0) {
+            t = 1.0;
+        }
+    }
+
+    const double eased = easing.evaluate(t);
+    if (!std::isfinite(eased)) {
+        return Result<T>::err(ErrorCode::NonFiniteValue, "Easing produced a non-finite progress value.");
+    }
+    return detail::invoke_policy_interpolate(policy, out_min, out_max, eased);
+}
+
+} // namespace twink

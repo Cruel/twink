@@ -1,6 +1,6 @@
 {
   "name": "twink",
-  "version-string": "0.1.0",
-  "description": "Dependency-free C++17 tweening for user-defined object properties.",
+  "version-string": "0.2.0",
+  "description": "Dependency-free C++17 value animation library (no RTTI, no exceptions).",
   "license": "MIT"
 }

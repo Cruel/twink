@@ -3,10 +3,11 @@
 
 #pragma once
 
-#include <twink/base_tween.hpp>
-#include <twink/easing.hpp>
-#include <twink/timeline.hpp>
-#include <twink/tween.hpp>
-#include <twink/tween_accessor.hpp>
-#include <twink/tween_callback.hpp>
-#include <twink/tween_manager.hpp>
+#include <twink/evaluation.hpp>
+#include <twink/math.hpp>
+
+namespace twink {
+
+ComponentBuildInfo twink_build_info() noexcept;
+
+} // namespace twink
