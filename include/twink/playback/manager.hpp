@@ -67,11 +67,13 @@ struct ManagedEvent {
 struct ManagedEventBuffer {
     ManagedEvent* data = nullptr;
     std::size_t capacity = 0;
+    EventDelivery delivery = EventDelivery::CollectOnly;
+    static ManagedEventBuffer dispatch_only() noexcept { return {nullptr, 0, EventDelivery::DispatchOnly}; }
 };
 
-// Owns independent Players and their Binding descriptors. All mutating
-// operations are rejected during evaluation and setter execution. Read-only
-// queries are permitted; during application all affected Players are committed.
+// Owns independent Players and their Binding descriptors. Mutations are rejected
+// during evaluation and setter execution; safe callback commands can run after
+// the committed batch is collected. Read-only queries remain available.
 // No thread safety is implied.
 class Manager {
     struct Entry {
@@ -83,7 +85,7 @@ class Manager {
         virtual void discard() noexcept = 0;
         virtual void commit() noexcept = 0;
         virtual void write() noexcept = 0;
-        virtual void emit(ManagedEvent*& destination) noexcept = 0;
+        virtual void emit(ManagedEvent*& destination, detail::DispatchQueue* dispatch) noexcept = 0;
         ManagedId id;
     };
 
@@ -107,22 +109,16 @@ class Manager {
                 (void)bindings->apply(player->current_sample());
             }
         }
-        void emit(ManagedEvent*& destination) noexcept override {
-            player->emit_prepared([&](Event event) noexcept { *destination++ = {this->id, event}; });
+        void emit(ManagedEvent*& destination, detail::DispatchQueue* dispatch) noexcept override {
+            player->emit_prepared([&](Event event) noexcept {
+                if (destination) *destination++ = {this->id, event};
+                if (dispatch) dispatch->append(event, player->callbacks_);
+            });
         }
         std::unique_ptr<Player<Definition>> player;
         Bindings bindings;
     };
 
-    class Guard {
-    public:
-        explicit Guard(Manager& manager) noexcept : manager_(manager) { manager_.busy_ = true; }
-        ~Guard() { manager_.busy_ = false; }
-        Guard(const Guard&) = delete;
-        Guard& operator=(const Guard&) = delete;
-    private:
-        Manager& manager_;
-    };
 
 public:
     Manager() = default;
@@ -130,16 +126,16 @@ public:
     Manager(const Manager&) = delete;
     Manager& operator=(const Manager&) = delete;
 
-    // Move transfers identity. A move attempted from inside a setter/evaluator
+    // Move transfers identity. A move attempted from inside a callback/setter/evaluator
     // cannot transfer an active Manager: construction leaves the new Manager
     // empty and assignment leaves both unchanged.
     Manager(Manager&& other) noexcept {
-        if (!other.busy_) transfer(other);
+        if (!other.busy_ && !other.dispatch_.active()) transfer(other);
     }
     Manager& operator=(Manager&& other) noexcept {
-        if (this != &other && !busy_ && !other.busy_) {
-            Guard guard(*this);
-            Guard source(other);
+        if (this != &other && !busy_ && !other.busy_ && !dispatch_.active() && !other.dispatch_.active()) {
+            detail::PlaybackMutationGuard guard(busy_);
+            detail::PlaybackMutationGuard source(other.busy_);
             auto removed = std::move(entries_);
             transfer(other);
         }
@@ -147,6 +143,40 @@ public:
     }
 
     std::size_t size() const noexcept { return entries_.size(); }
+
+    Result<void> reserve_dispatch(std::size_t capacity) {
+        if (busy_) return Result<void>::err(busy_error());
+        return dispatch_.reserve(capacity);
+    }
+
+    template <typename D, typename Fn>
+    Result<Subscription> subscribe(ManagedHandle<D> handle, Fn fn) {
+        return subscribe(handle, std::nullopt, std::move(fn));
+    }
+    template <typename D, typename Fn>
+    Result<Subscription> subscribe(ManagedHandle<D> handle, std::optional<EventKind> kind, Fn fn) {
+        if (busy_) return Result<Subscription>::err(busy_error());
+        auto* entry = find(handle);
+        if (!entry) return Result<Subscription>::err(handle_error());
+        detail::PlaybackMutationGuard guard(busy_);
+        return entry->player->callbacks_.subscribe(kind, std::move(fn));
+    }
+    template <typename D, typename Fn>
+    Result<Subscription> on_update(ManagedHandle<D> handle, Fn fn) {
+        return subscribe(handle, EventKind::Updated, std::move(fn));
+    }
+    template <typename D, typename Fn>
+    Result<void> once(ManagedHandle<D> handle, EventKind kind, Fn fn) {
+        if (busy_) return Result<void>::err(busy_error());
+        auto* entry = find(handle);
+        if (!entry) return Result<void>::err(handle_error());
+        detail::PlaybackMutationGuard guard(busy_);
+        return entry->player->callbacks_.once(kind, std::move(fn));
+    }
+    template <typename D, typename Fn>
+    Result<void> on_complete(ManagedHandle<D> handle, Fn fn) {
+        return once(handle, EventKind::Completed, std::move(fn));
+    }
 
     // Register owned idle Players or transfer an existing Player. Registration
     // does not apply a sample; the next sampling operation does.
@@ -284,10 +314,11 @@ public:
     // bound values, then collect Events in stable registration order.
     // No per-update library allocation or partial output on failure.
     EventBatch update(Time delta, ManagedEventBuffer output) noexcept {
-        if (busy_) return EventBatch(0, busy_error());
+        if (busy_ || dispatch_.active()) return EventBatch(0, busy_error());
         if (delta < Time::zero()) return EventBatch(0, {ErrorCode::NegativeDelta, "Advance delta must be nonnegative."});
-        if (const auto error = output_error(output); !error.ok()) return EventBatch(0, error);
-        Guard guard(*this);
+        if (const auto error = detail::validate_event_output(output); !error.ok()) return EventBatch(0, error);
+        if (const auto error = dispatch_.validate_collection(output); !error.ok()) return EventBatch(0, error);
+        detail::PlaybackMutationGuard guard(busy_);
         std::size_t total = 0;
         for (auto& entry : entries_) {
             const auto batch = entry->prepare_advance(delta);
@@ -301,9 +332,16 @@ public:
             }
             total += batch.size();
         }
-        if (total > output.capacity) {
+        if (total > detail::collection_capacity(output)) {
             discard_all();
             return capacity_error(total);
+        }
+        if (detail::dispatches_events(output.delivery)) {
+            const auto capacity = dispatch_.check(total);
+            if (!capacity) {
+                discard_all();
+                return capacity;
+            }
         }
         for (auto& entry : entries_) {
             const auto staged = entry->stage();
@@ -315,7 +353,9 @@ public:
         for (auto& entry : entries_) entry->commit();
         for (auto& entry : entries_) entry->write();
         auto* destination = output.data;
-        for (auto& entry : entries_) entry->emit(destination);
+        for (auto& entry : entries_) entry->emit(destination, dispatch_for(output));
+        guard.release();
+        dispatch_.drain(output, total);
         return EventBatch(total);
     }
 
@@ -326,7 +366,8 @@ public:
     EventBatch retarget(ManagedHandle<TypedDefinition<T>> handle, T destination, DurationInput duration,
                         ManagedEventBuffer output, Easing easing = {}, Policy policy = {}) {
         if (busy_) return EventBatch(0, busy_error());
-        if (const auto error = output_error(output); !error.ok()) return EventBatch(0, error);
+        if (const auto error = detail::validate_event_output(output); !error.ok()) return EventBatch(0, error);
+        if (const auto error = dispatch_.validate_collection(output); !error.ok()) return EventBatch(0, error);
         auto* entry = find(handle);
         if (!entry) return EventBatch(0, handle_error());
         if (!entry->player->definition().has_explicit_destination())
@@ -334,7 +375,7 @@ public:
         const auto& source = entry->player->current_sample();
         if (!source.is_present())
             return EventBatch(0, {ErrorCode::NoValidSample, "Retarget requires a present committed sample."});
-        Guard guard(*this);
+        detail::PlaybackMutationGuard guard(busy_);
         auto tween = Tween<T, Policy>::create(source.value(), std::move(destination), duration, easing, std::move(policy));
         if (!tween) return EventBatch(0, tween.error());
         auto definition = TypedDefinition<T>::from(std::move(tween).value());
@@ -342,17 +383,25 @@ public:
         auto replacement = Player<TypedDefinition<T>>::create(std::move(definition).value());
         if (!replacement) return EventBatch(0, replacement.error());
         auto& player = replacement.value();
-        const auto batch = player.prepare([](auto& next) { return next.play(); }, output.capacity);
+        const auto batch = player.prepare([](auto& next) { return next.play(); }, detail::collection_capacity(output));
         if (!batch) return batch;
+        if (detail::dispatches_events(output.delivery)) {
+            const auto capacity = dispatch_.check(batch.size());
+            if (!capacity) return capacity;
+        }
         const auto staged = player.stage_prepared();
         if (!staged) return EventBatch(0, staged.error());
         // Commit and emit on replacement: its traversal plan borrows its
         // immutable definition, which the moved Player retains.
+        player.callbacks_ = std::move(entry->player->callbacks_);
         auto old = std::exchange(entry->player, std::make_unique<Player<TypedDefinition<T>>>(std::move(player)));
         entry->commit();
         entry->write();
         auto* out = output.data;
-        entry->emit(out);
+        entry->emit(out, dispatch_for(output));
+        old.reset(); // dispose of replaced state before callback delivery
+        guard.release();
+        dispatch_.drain(output, batch.size());
         return batch;
     }
 
@@ -379,7 +428,7 @@ public:
         if (busy_) return Result<void>::err(busy_error());
         auto* found = find(handle);
         if (!found) return Result<void>::err(handle_error());
-        Guard guard(*this);
+        detail::PlaybackMutationGuard guard(busy_);
         const auto it = std::find_if(entries_.begin(), entries_.end(),
                                     [found](const auto& entry) { return entry.get() == found; });
         // Remove from the registry before destroying user-owned callable state.
@@ -389,7 +438,7 @@ public:
     }
     Result<void> clear() noexcept {
         if (busy_) return Result<void>::err(busy_error());
-        Guard guard(*this);
+        detail::PlaybackMutationGuard guard(busy_);
         auto removed = std::move(entries_);
         entries_.clear();
         return Result<void>::ok();
@@ -397,11 +446,10 @@ public:
 
 private:
     static constexpr auto max_count = std::numeric_limits<std::size_t>::max();
-    static Error busy_error() noexcept { return {ErrorCode::InvalidArgument, "Manager mutation during evaluation or Binding application."}; }
+    static Error busy_error() noexcept { return detail::callback_busy_error(); }
     static Error handle_error() noexcept { return {ErrorCode::InvalidHandle, "Stale, foreign or invalid Managed Handle."}; }
-    static Error output_error(ManagedEventBuffer output) noexcept {
-        if (output.capacity && !output.data) return {ErrorCode::InvalidArgument, "Manager Event storage must hold the supplied capacity."};
-        return {};
+    detail::DispatchQueue* dispatch_for(ManagedEventBuffer output) noexcept {
+        return detail::dispatches_events(output.delivery) ? &dispatch_ : nullptr;
     }
     static EventBatch capacity_error(std::size_t count) noexcept {
         return EventBatch(count, {ErrorCode::EventCapacityExceeded, "Manager Event storage is too small."});
@@ -411,6 +459,7 @@ private:
         identity_ = std::move(other.identity_);
         next_serial_ = std::exchange(other.next_serial_, 1);
         entries_ = std::move(other.entries_);
+        dispatch_ = std::move(other.dispatch_);
         other.entries_.clear();
     }
 
@@ -432,6 +481,7 @@ private:
     Result<ManagedHandle<D>> insert(Player<D>&& player, typename Model<D>::Bindings bindings) {
         using R = Result<ManagedHandle<D>>;
         if (busy_) return R::err(busy_error());
+        if (player.busy_ || player.dispatch_.active()) return R::err(busy_error());
         if (!player.definition().valid()) return R::err(ErrorCode::InvalidDefinition, "Invalid Player definition.");
         if constexpr (std::is_same_v<D, HeterogeneousDefinition>) {
             const auto valid = bindings.validate(player.definition().output_layout());
@@ -440,7 +490,7 @@ private:
             return R::err(ErrorCode::InvalidArgument, "Invalid Binding.");
         }
         if (next_serial_ == 0) return R::err(ErrorCode::InvalidHandle, "Manager identity space exhausted.");
-        Guard guard(*this);
+        detail::PlaybackMutationGuard guard(busy_);
         if (!identity_) identity_ = std::make_shared<detail::ManagerIdentity>();
         ManagedId id(identity_, next_serial_++);
         entries_.push_back(std::make_unique<Model<D>>(id, std::move(player), std::move(bindings)));
@@ -450,12 +500,20 @@ private:
     template <typename D, typename Operation>
     EventBatch operate(ManagedHandle<D> handle, ManagedEventBuffer output, Operation operation) noexcept {
         if (busy_) return EventBatch(0, busy_error());
-        if (const auto error = output_error(output); !error.ok()) return EventBatch(0, error);
+        if (const auto error = detail::validate_event_output(output); !error.ok()) return EventBatch(0, error);
+        if (const auto error = dispatch_.validate_collection(output); !error.ok()) return EventBatch(0, error);
         auto* entry = find(handle);
         if (!entry) return EventBatch(0, handle_error());
-        Guard guard(*this);
-        const auto batch = entry->player->prepare(operation, output.capacity);
+        detail::PlaybackMutationGuard guard(busy_);
+        const auto batch = entry->player->prepare(operation, detail::collection_capacity(output));
         if (!batch) return batch;
+        if (detail::dispatches_events(output.delivery)) {
+            const auto capacity = dispatch_.check(batch.size());
+            if (!capacity) {
+                entry->discard();
+                return capacity;
+            }
+        }
         const auto staged = entry->stage();
         if (!staged) {
             entry->discard();
@@ -464,7 +522,9 @@ private:
         entry->commit();
         entry->write();
         auto* destination = output.data;
-        entry->emit(destination);
+        entry->emit(destination, dispatch_for(output));
+        guard.release();
+        dispatch_.drain(output, batch.size());
         return batch;
     }
 
@@ -476,6 +536,7 @@ private:
     std::vector<std::unique_ptr<Entry>> entries_;
     std::uint64_t next_serial_ = 1;
     bool busy_ = false;
+    detail::DispatchQueue dispatch_;
 };
 
 // Value-owned fluent builder. Abandoning it releases its callable state;

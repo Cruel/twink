@@ -177,6 +177,12 @@ if(TWINK_BUILD_TESTS)
     twink_apply_strict_settings(twink_playback_player_tests)
     add_test(NAME twink_playback_player_tests COMMAND twink_playback_player_tests)
 
+    add_executable(twink_callback_tests tests/callback_tests.cpp)
+    target_link_libraries(twink_callback_tests PRIVATE twink::twink)
+    twink_apply_warnings(twink_callback_tests)
+    twink_apply_strict_settings(twink_callback_tests)
+    add_test(NAME twink_callback_tests COMMAND twink_callback_tests)
+
     add_executable(twink_manager_tests tests/manager_tests.cpp)
     target_link_libraries(twink_manager_tests PRIVATE twink::twink)
     twink_apply_warnings(twink_manager_tests)
@@ -247,6 +253,7 @@ twink_record_strict_report(
     twink_playback_evaluation_tests
     twink_playback_player_tests
     twink_manager_tests
+    twink_callback_tests
     twink_managed_properties_example
     twink_pure_evaluation_example
     twink_procedural_example

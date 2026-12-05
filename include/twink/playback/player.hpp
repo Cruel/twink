@@ -11,6 +11,7 @@
 #include <twink/evaluation/definition.hpp>
 #include <twink/evaluation/detail/traversal.hpp>
 #include <twink/playback/detail/player_transport.hpp>
+#include <twink/playback/callback.hpp>
 
 namespace twink {
 class Manager;
@@ -123,6 +124,40 @@ public:
         return Result<Player>::ok(Player(std::move(samples).value(), policy));
     }
 
+    Player(const Player&) = delete;
+    Player& operator=(const Player&) = delete;
+    Player(Player&&) = default;
+    Player& operator=(Player&&) = default;
+
+    // Explicit dispatch storage, independent of caller-owned Event output.
+    Result<void> reserve_dispatch(std::size_t capacity) {
+        if (busy_) return Result<void>::err(detail::callback_busy_error());
+        return dispatch_.reserve(capacity);
+    }
+
+    template <typename Fn>
+    Result<Subscription> subscribe(Fn fn) { return subscribe(std::nullopt, std::move(fn)); }
+
+    template <typename Fn>
+    Result<Subscription> subscribe(std::optional<EventKind> kind, Fn fn) {
+        if (busy_) return Result<Subscription>::err(detail::callback_busy_error());
+        detail::PlaybackMutationGuard guard(busy_);
+        return callbacks_.subscribe(kind, std::move(fn));
+    }
+
+    template <typename Fn>
+    Result<Subscription> on_update(Fn fn) { return subscribe(EventKind::Updated, std::move(fn)); }
+
+    template <typename Fn>
+    Result<void> once(EventKind kind, Fn fn) {
+        if (busy_) return Result<void>::err(detail::callback_busy_error());
+        detail::PlaybackMutationGuard guard(busy_);
+        return callbacks_.once(kind, std::move(fn));
+    }
+
+    template <typename Fn>
+    Result<void> on_complete(Fn fn) { return once(EventKind::Completed, std::move(fn)); }
+
     PlayerState state() const noexcept { return transport_.state(); }
     FixedRate rate() const noexcept { return transport_.rate(); }
     const evaluation::MappedTime& position() const noexcept { return transport_.position(); }
@@ -148,8 +183,7 @@ public:
 
     // Typed Players expose a Sample<T> and heterogeneous Players expose an
     // EvaluationBuffer. Value references last until a sample is replaced or
-    // the Player is destroyed. Marker Event pointers remain valid while the
-    // originating immutable definition (or a copy) is retained.
+    // the Player is destroyed. Marker Events retain their own immutable snapshot.
     const auto& current_sample() const noexcept { return samples_.current(); }
 
     // A direction change during a traversal requires room for Reversed.
@@ -220,6 +254,7 @@ public:
     }
 
     EventBatch advance(Time delta, EventBuffer output) noexcept {
+        if (dispatch_.active()) return EventBatch(0, detail::callback_busy_error());
         return apply(output, [delta](auto& next) { return next.advance(delta); });
     }
 
@@ -296,12 +331,15 @@ private:
         };
         if (update.events_first) append_lifecycle();
         if (prepared_->traversal) {
-            prepared_->traversal->emit(&sink, [](void* context, const evaluation::detail::TraversalObservation& item) noexcept {
+            auto emit = [&](const evaluation::detail::TraversalObservation& item) noexcept {
                 using evaluation::detail::TraversalKind;
                 const auto kind = item.kind == TraversalKind::Marker ? EventKind::Marker
                     : item.kind == TraversalKind::Repeated ? EventKind::Repeated : EventKind::Reversed;
-                (*static_cast<Sink*>(context))({kind, item.crossing.position, CompletionReason::None, item.crossing.marker,
-                                               {item.crossing.transport_time, 0}});
+                sink({kind, item.crossing.position, CompletionReason::None, item.crossing.marker,
+                      {item.crossing.transport_time, 0}, item.crossing.marker ? samples_.markers() : MarkerTrack{}});
+            };
+            prepared_->traversal->emit(&emit, [](void* context, const evaluation::detail::TraversalObservation& item) noexcept {
+                (*static_cast<decltype(emit)*>(context))(item);
             });
         }
         if (!update.events_first) append_lifecycle();
@@ -310,10 +348,19 @@ private:
 
     template <typename Operation>
     EventBatch apply(EventBuffer output, Operation operation) noexcept {
-        if (output.capacity != 0 && output.data == nullptr)
-            return EventBatch(0, {ErrorCode::InvalidArgument, "Event storage must hold the supplied capacity."});
-        const auto result = prepare(operation, output.capacity);
+        if (busy_) return EventBatch(0, detail::callback_busy_error());
+        if (const auto error = detail::validate_event_output(output); !error.ok()) return EventBatch(0, error);
+        if (const auto error = dispatch_.validate_collection(output); !error.ok()) return EventBatch(0, error);
+        detail::PlaybackMutationGuard guard(busy_);
+        const auto result = prepare(operation, detail::collection_capacity(output));
         if (!result) return result;
+        if (detail::dispatches_events(output.delivery)) {
+            const auto capacity = dispatch_.check(result.size());
+            if (!capacity) {
+                discard_prepared();
+                return capacity;
+            }
+        }
         const auto staged = stage_prepared();
         if (!staged) {
             discard_prepared();
@@ -321,13 +368,21 @@ private:
         }
         commit_prepared();
         auto* destination = output.data;
-        emit_prepared([&](Event event) noexcept { *destination++ = event; });
+        emit_prepared([&](Event event) noexcept {
+            if (detail::collects_events(output.delivery)) *destination++ = event;
+            if (detail::dispatches_events(output.delivery)) dispatch_.append(event, callbacks_);
+        });
+        guard.release();
+        dispatch_.drain(output, result.size());
         return result;
     }
 
     detail::PlayerSamples<Definition> samples_;
     detail::PlayerTransport transport_;
     std::optional<Prepared> prepared_;
+    detail::CallbackSource callbacks_;
+    detail::DispatchQueue dispatch_;
+    bool busy_ = false;
 };
 
 } // namespace twink
