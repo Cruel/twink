@@ -98,6 +98,17 @@ if(TWINK_BUILD_TESTS)
     twink_apply_strict_settings(twink_value_tween_tests)
     add_test(NAME twink_value_tween_tests COMMAND twink_value_tween_tests)
 
+    add_executable(twink_keyframe_tests tests/keyframe_tests.cpp)
+    target_link_libraries(twink_keyframe_tests PRIVATE twink::evaluation)
+    if(NOT EMSCRIPTEN)
+        find_package(Threads REQUIRED)
+        target_link_libraries(twink_keyframe_tests PRIVATE Threads::Threads)
+        target_compile_definitions(twink_keyframe_tests PRIVATE TWINK_TEST_CONCURRENT_SAMPLING=1)
+    endif()
+    twink_apply_warnings(twink_keyframe_tests)
+    twink_apply_strict_settings(twink_keyframe_tests)
+    add_test(NAME twink_keyframe_tests COMMAND twink_keyframe_tests)
+
     add_executable(twink_math_consumer tests/consumers/math_consumer.cpp)
     target_link_libraries(twink_math_consumer PRIVATE twink::math)
     twink_apply_warnings(twink_math_consumer)
@@ -127,6 +138,11 @@ if(TWINK_BUILD_EXAMPLES)
     target_link_libraries(twink_procedural_example PRIVATE twink::evaluation)
     twink_apply_warnings(twink_procedural_example)
     twink_apply_strict_settings(twink_procedural_example)
+
+    add_executable(twink_keyframe_scrubbing_example examples/keyframe_scrubbing.cpp)
+    target_link_libraries(twink_keyframe_scrubbing_example PRIVATE twink::evaluation)
+    twink_apply_warnings(twink_keyframe_scrubbing_example)
+    twink_apply_strict_settings(twink_keyframe_scrubbing_example)
 endif()
 
 twink_record_strict_report(
@@ -138,11 +154,13 @@ twink_record_strict_report(
     twink_evaluation_tests
     twink_procedural_tests
     twink_value_tween_tests
+    twink_keyframe_tests
     twink_math_consumer
     twink_evaluation_consumer
     twink_full_consumer
     twink_pure_evaluation_example
     twink_procedural_example
+    twink_keyframe_scrubbing_example
 )
 
 if(TWINK_INSTALL)

@@ -20,7 +20,8 @@ Dependencies flow strictly downward: `twink::twink` → `twink::evaluation` → 
   - Self-contained `ValueTween<T, Policy>` for interruptible, explicit-delta transitions with allocation-free scalar operations.
   - Shared Animation Definition contract and non-RTTI type-erasure seam: `TypeId` (exact within a single linked-program boundary; cross-module shared visibility is required for independently loaded dynamic modules), `TypeOps`, `Sample<T>` / `SampleRef<T>` (distinct present value vs. successful absence vs. structured error), `TypedDefinition<T>`, `OutputLayout` / `LayoutId` / `ChannelHandle<T>`, reusable aligned `EvaluationBuffer` (nontrivial over-aligned custom types, stale-presence clearing, all-or-nothing error invalidation), `HeterogeneousDefinition`, and the minimal `ContractDefinitionBuilder` fixture.
   - Procedural Animation Definitions from analytical sine oscillation (`make_sine`) or custom time samplers (`make_procedural<T>`), both returning the shared `TypedDefinition`.
-  - *(Future slices add Keyframe Tracks in #3, Timelines & Markers in #8–#9, and pure playback-policy mapping/crossing queries in #10–#11.)*
+  - Typed, inspectable Keyframe Tracks with arbitrary-time sampling and independent pre/post extrapolation. See [the keyframe scrubbing example](examples/keyframe_scrubbing.cpp).
+  - *(Future slices add Timelines & Markers in #8–#9 and pure playback-policy mapping/crossing queries in #10–#11.)*
 - **`twink::twink`** (`<twink/twink.hpp>`):
   - Full library target (currently a buildable shell over `twink::evaluation` until Players, Bindings, Callbacks, and Managers land in #10–#13).
 

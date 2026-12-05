@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include <twink/math/config.hpp>
 #include <twink/math/error.hpp>
@@ -123,6 +124,23 @@ public:
         }
         return false;
     }
+
+    // Inspect the original inputs used to construct this easing.
+    constexpr std::optional<EasingPreset> preset() const noexcept {
+        if (kind_ == Kind::Preset) {
+            return preset_;
+        }
+        return std::nullopt;
+    }
+
+    constexpr std::optional<CubicBezierEasing> bezier() const noexcept {
+        if (kind_ == Kind::Bezier) {
+            return bezier_;
+        }
+        return std::nullopt;
+    }
+
+    constexpr FunctionPtr function() const noexcept { return fn_; }
 
     double evaluate(double t) const noexcept;
     float evaluate(float t) const noexcept {
