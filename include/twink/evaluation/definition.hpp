@@ -151,9 +151,11 @@ public:
     constexpr bool operator==(LayoutId other) const noexcept { return value_ == other.value_; }
     constexpr bool operator!=(LayoutId other) const noexcept { return value_ != other.value_; }
 
-    static LayoutId next() noexcept;
-
 private:
+    friend class OutputLayout;
+    friend class ContractDefinitionBuilder;
+
+    static LayoutId next() noexcept;
     explicit constexpr LayoutId(std::uint64_t value) noexcept : value_(value) {}
 
     std::uint64_t value_ = 0;
@@ -204,8 +206,6 @@ class OutputLayout {
 public:
     OutputLayout() noexcept = default;
 
-    static Result<OutputLayout> build(LayoutId id, const std::vector<const TypeOps*>& channel_ops);
-
     bool valid() const noexcept;
     LayoutId id() const noexcept;
     std::size_t channel_count() const noexcept;
@@ -235,6 +235,10 @@ public:
     }
 
 private:
+    friend class ContractDefinitionBuilder;
+
+    static Result<OutputLayout> build(LayoutId id, const std::vector<const TypeOps*>& channel_ops);
+
     explicit OutputLayout(std::shared_ptr<const detail::OutputLayoutData> data) noexcept
         : data_(std::move(data)) {}
 
@@ -381,6 +385,32 @@ private:
 class ContractDefinitionBuilder {
 public:
     ContractDefinitionBuilder() noexcept : layout_id_(LayoutId::next()) {}
+    ContractDefinitionBuilder(const ContractDefinitionBuilder&) = delete;
+    ContractDefinitionBuilder& operator=(const ContractDefinitionBuilder&) = delete;
+    ContractDefinitionBuilder(ContractDefinitionBuilder&& other) noexcept
+        : layout_id_(other.layout_id_),
+          has_explicit_duration_(other.has_explicit_duration_),
+          explicit_duration_(other.explicit_duration_),
+          channels_(std::move(other.channels_)) {
+        other.layout_id_ = LayoutId::next();
+        other.has_explicit_duration_ = false;
+        other.explicit_duration_ = Duration::zero();
+        other.channels_.clear();
+    }
+    ContractDefinitionBuilder& operator=(ContractDefinitionBuilder&& other) noexcept {
+        if (this != &other) {
+            layout_id_ = other.layout_id_;
+            has_explicit_duration_ = other.has_explicit_duration_;
+            explicit_duration_ = other.explicit_duration_;
+            channels_ = std::move(other.channels_);
+            other.layout_id_ = LayoutId::next();
+            other.has_explicit_duration_ = false;
+            other.explicit_duration_ = Duration::zero();
+            other.channels_.clear();
+        }
+        return *this;
+    }
+    ~ContractDefinitionBuilder() noexcept = default;
 
     template <typename T>
     Result<ChannelHandle<T>> add_channel(TypedDefinition<T> definition) {

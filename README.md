@@ -59,7 +59,7 @@ When `TWINK_STRICT=ON`:
 
 - Supported toolchains enforce `CXX_STANDARD 17`, `CXX_STANDARD_REQUIRED ON`, `CXX_EXTENSIONS OFF`, plus compiler-appropriate flags (`-fno-rtti -fno-exceptions` for GCC/Clang/AppleClang/Emscripten; `/permissive- /GR- /EHs-c- /Zc:__cplusplus -D_HAS_EXCEPTIONS=0` for MSVC/clang-cl) across every Twink target, test, example, and in-tree consumer.
 - Unsupported toolchains fail CMake configuration with a diagnostic rather than silently ignoring `TWINK_STRICT=ON`.
-- Resolved per-target flags are generated to `<build>/twink_strict_flags.txt` (and actual invocations can be verified via `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`), while compile-time/runtime witnesses (`twink::BuildConfig`, `twink::math_build_info()`, `twink::evaluation_build_info()`, `twink::twink_build_info()`) verify that the compiler actually disabled RTTI and exceptions under exact C++17.
+- Resolved per-target flags are generated per configuration to `<build>/twink_strict_flags_<Config>.txt` (compatible with both single-config and multi-config generators such as Ninja Multi-Config and Visual Studio; actual invocations can also be verified via `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`), while compile-time/runtime witnesses (`twink::BuildConfig`, `twink::math_build_info()`, `twink::evaluation_build_info()`, `twink::twink_build_info()`) verify that the compiler actually disabled RTTI and exceptions under exact C++17.
 - Independently configured consumers linking an installed Twink package must enforce and verify strict flags in their own CMake build (see [tests/standalone_consumer/CMakeLists.txt](tests/standalone_consumer/CMakeLists.txt)); linking an exported target alone does not enforce consumer compiler flags.
 
 ## CMake Consumption

@@ -562,6 +562,35 @@ void test_interpolation_and_remap() {
     require(!nan_end.has_value() && nan_end.error() == ErrorCode::NonFiniteValue, "reject NaN output endpoint");
     const auto null_fn = Easing::from_function(nullptr);
     require(!null_fn.has_value() && null_fn.error() == ErrorCode::InvalidArgument, "reject null easing fn");
+
+    // Invalid EasingPreset enum rejected up front by Easing::valid() and remap()
+    const auto bogus_preset = static_cast<EasingPreset>(255);
+    require(!Easing(bogus_preset).valid(), "out-of-range EasingPreset is invalid");
+    const auto bad_preset_remap = twink::remap(0.5, 0.0, 1.0, 0.0, 10.0, Easing(bogus_preset));
+    require(!bad_preset_remap.has_value() && bad_preset_remap.error() == ErrorCode::InvalidArgument,
+            "remap rejects invalid EasingPreset");
+
+    // Extreme finite double interpolation & remap overflow robustness
+    const double dmax = std::numeric_limits<double>::max();
+    require_near(twink::lerp(-dmax, dmax, 0.5), 0.0, 1e-12, "lerp(-DBL_MAX, DBL_MAX, 0.5) == 0.0");
+    require(twink::lerp(-dmax, dmax, 0.0) == -dmax, "lerp(-DBL_MAX, DBL_MAX, 0.0) exact");
+    require(twink::lerp(-dmax, dmax, 1.0) == dmax, "lerp(-DBL_MAX, DBL_MAX, 1.0) exact");
+    require_near(twink::lerp(-dmax, dmax, 0.25), -0.5 * dmax, dmax * 1e-14,
+                 "lerp(-DBL_MAX, DBL_MAX, 0.25) == -0.5*DBL_MAX");
+
+    const auto remap_extreme = twink::remap(0.0, -dmax, dmax, 0.0, 1.0);
+    require(remap_extreme.has_value(), "remap midpoint of [-DBL_MAX, DBL_MAX] succeeds");
+    require_near(remap_extreme.value(), 0.5, 1e-14, "remap(0, [-DBL_MAX, DBL_MAX], [0, 1]) == 0.5");
+
+    const auto remap_extreme_out = twink::remap(0.5, 0.0, 1.0, -dmax, dmax);
+    require(remap_extreme_out.has_value(), "remap into [-DBL_MAX, DBL_MAX] succeeds");
+    require_near(remap_extreme_out.value(), 0.0, 1e-12, "remap(0.5, [0, 1], [-DBL_MAX, DBL_MAX]) == 0.0");
+
+    // Genuine output overflow under unclamped overshoot returns structured NonFiniteValue error
+    const auto remap_overflow = twink::remap(
+        0.75, 0.0, 1.0, -dmax, dmax, Easing(EasingPreset::BackOut), ClampMode::ClampInput);
+    require(!remap_overflow.has_value() && remap_overflow.error() == ErrorCode::NonFiniteValue,
+            "remap rejects non-finite overflowed output");
 }
 
 } // namespace

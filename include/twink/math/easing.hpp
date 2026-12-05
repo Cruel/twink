@@ -48,6 +48,10 @@ enum class EasingPreset : std::uint8_t {
 
 inline constexpr std::size_t kEasingPresetCount = 31;
 
+constexpr bool is_valid_easing_preset(EasingPreset preset) noexcept {
+    return static_cast<std::size_t>(preset) < kEasingPresetCount;
+}
+
 const char* easing_preset_name(EasingPreset preset) noexcept;
 
 // Evaluates a built-in easing preset in double precision.
@@ -109,7 +113,15 @@ public:
     }
 
     constexpr bool valid() const noexcept {
-        return kind_ != Kind::Function || fn_ != nullptr;
+        switch (kind_) {
+        case Kind::Preset:
+            return is_valid_easing_preset(preset_);
+        case Kind::Bezier:
+            return true;
+        case Kind::Function:
+            return fn_ != nullptr;
+        }
+        return false;
     }
 
     double evaluate(double t) const noexcept;

@@ -29,7 +29,7 @@ jobs:
 
       - name: Record resolved target flags and actual compiler invocations
         run: |
-          cat build/twink_strict_flags.txt
+          cat "build/twink_strict_flags_${{ matrix.build_type }}.txt"
           python3 -c '
           import json
           with open("build/compile_commands.json") as f:

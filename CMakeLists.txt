@@ -112,7 +112,7 @@ if(TWINK_BUILD_EXAMPLES)
 endif()
 
 twink_record_strict_report(
-    "${CMAKE_CURRENT_BINARY_DIR}/twink_strict_flags.txt"
+    "${CMAKE_CURRENT_BINARY_DIR}/twink_strict_flags_$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,default>.txt"
     twink_math
     twink_evaluation
     twink

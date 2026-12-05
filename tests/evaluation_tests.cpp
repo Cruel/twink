@@ -8,6 +8,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <type_traits>
 
 #include <twink/evaluation.hpp>
 
@@ -163,6 +164,46 @@ void test_pure_tween_semantics() {
     const auto unsupported = Tween<CustomVec2, LinearInterpolation>::create(CustomVec2{}, CustomVec2{}, dur_1s);
     require(!unsupported.has_value() && unsupported.error() == ErrorCode::UnsupportedPolicy,
             "reject unsupported value-policy combination at construction");
+    const auto bad_preset = Tween<double>::create(0.0, 1.0, dur_1s, Easing(static_cast<EasingPreset>(255)));
+    require(!bad_preset.has_value() && bad_preset.error() == ErrorCode::InvalidArgument,
+            "reject invalid EasingPreset at Tween construction");
+
+    // Discrete Tween exact canonical integer boundaries even at Duration::max() (> 2^53 ns)
+    const auto long_disc = Tween<Phase, DiscreteInterpolation>::create(
+        Phase::Idle, Phase::Active, Duration::max()).value();
+    const Time one_ns_before_end = Time::from_nanoseconds(Duration::max().nanoseconds() - 1);
+    require(long_disc.sample(one_ns_before_end).value() == Phase::Idle,
+            "right-continuous discrete Tween holds source 1 ns before Duration::max()");
+    require(long_disc.sample(Duration::max().as_time()).value() == Phase::Active,
+            "right-continuous discrete Tween reaches destination at exact Duration::max()");
+
+    const auto long_disc_lc = Tween<Phase, DiscreteInterpolation>::create(
+        Phase::Idle, Phase::Active, Duration::max(), Easing{},
+        DiscreteInterpolation{DiscreteMode::LeftContinuous}).value();
+    require(long_disc_lc.sample(Time::zero()).value() == Phase::Idle,
+            "left-continuous discrete Tween holds source at exact 0");
+    require(long_disc_lc.sample(Time::from_nanoseconds(1)).value() == Phase::Active,
+            "left-continuous discrete Tween switches at 1 ns even for Duration::max()");
+
+    // Overshooting easing must not prematurely trigger a right-continuous discrete Tween
+    const auto overshoot_disc = Tween<Phase, DiscreteInterpolation>::create(
+        Phase::Idle, Phase::Active, dur_1s, Easing(overshoot_ease)).value();
+    require(overshoot_disc.sample(half_sec).value() == Phase::Idle,
+            "overshooting easing does not flip discrete Tween before duration");
+    require(overshoot_disc.sample(dur_1s.as_time()).value() == Phase::Active,
+            "discrete Tween with overshooting easing flips at exact duration");
+
+    // Extreme finite double Tween midpoint does not overflow, and overshooting past DBL_MAX errors cleanly
+    const double dmax = std::numeric_limits<double>::max();
+    const auto extreme_tween = Tween<double>::create(-dmax, dmax, dur_1s).value();
+    const auto extreme_mid = extreme_tween.sample(half_sec);
+    require(extreme_mid.is_present(), "extreme double Tween midpoint present");
+    require_near(extreme_mid.value(), 0.0, 1e-12, "extreme double Tween midpoint == 0.0");
+
+    const auto extreme_overshoot = Tween<double>::create(-dmax, dmax, dur_1s, Easing(overshoot_ease)).value();
+    const auto extreme_ovf = extreme_overshoot.sample(half_sec);
+    require(extreme_ovf.is_error() && extreme_ovf.error() == ErrorCode::NonFiniteValue,
+            "Tween returns NonFiniteValue error if overshooting linear interpolation overflows double");
 }
 
 struct SameSizeA { std::int32_t v = 0; };
@@ -441,6 +482,43 @@ void test_shared_heterogeneous_contract_fixture() {
     require(AlignedTracked::live_count == 0, "all moved buffer objects destroyed cleanly");
     require(AlignedTracked::construct_count == AlignedTracked::destroy_count,
             "moved buffer construct/destroy counts match");
+
+    // ContractDefinitionBuilder is non-copyable (prevents layout-identity aliasing) and
+    // moving a builder transfers identity while assigning a fresh distinct identity to moved-from.
+    static_assert(!std::is_copy_constructible_v<ContractDefinitionBuilder>,
+                  "ContractDefinitionBuilder must not be copy-constructible");
+    static_assert(!std::is_copy_assignable_v<ContractDefinitionBuilder>,
+                  "ContractDefinitionBuilder must not be copy-assignable");
+    static_assert(std::is_move_constructible_v<ContractDefinitionBuilder>,
+                  "ContractDefinitionBuilder must be move-constructible");
+    static_assert(std::is_move_assignable_v<ContractDefinitionBuilder>,
+                  "ContractDefinitionBuilder must be move-assignable");
+
+    ContractDefinitionBuilder src_builder;
+    const auto moved_handle = src_builder.add_channel(Tween<double>::create(0.0, 10.0, dur_1s).value()).value();
+    ContractDefinitionBuilder dst_builder(std::move(src_builder));
+
+    // Reusing moved-from builder produces an independent layout that is incompatible with dst_builder's layout.
+    const auto reused_handle1 = src_builder.add_channel(Tween<double>::create(0.0, 1.0, dur_1s).value()).value();
+    const auto reused_handle2 = src_builder.add_channel(Tween<double>::create(0.0, 2.0, dur_1s).value()).value();
+    (void)reused_handle1;
+    (void)reused_handle2;
+
+    const auto dst_def = dst_builder.build().value();
+    const auto reused_def = src_builder.build().value();
+    require(!dst_def.output_layout().compatible_with(reused_def.output_layout()),
+            "moved-from builder produces distinct incompatible OutputLayout");
+
+    auto dst_buf = EvaluationBuffer::create(dst_def.output_layout()).value();
+    require(dst_def.evaluate(Time::from_chrono(std::chrono::milliseconds(500)).value(), dst_buf).has_value(),
+            "moved-to definition evaluates into its buffer");
+    require_near(dst_buf.read(moved_handle).value(), 5.0, 1e-14,
+                 "handle obtained before move remains valid on moved-to definition");
+
+    const auto mismatch_eval = reused_def.evaluate(Time::zero(), dst_buf);
+    require(!mismatch_eval.has_value() && mismatch_eval.error() == ErrorCode::IncompatibleLayout,
+            "reused moved-from definition rejects moved-to buffer cleanly without memory error");
+    require(!dst_buf.has_valid_sample(), "rejected evaluate invalidates buffer");
 }
 
 } // namespace

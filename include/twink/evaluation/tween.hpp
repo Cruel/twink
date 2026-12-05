@@ -98,26 +98,40 @@ public:
     }
 
     // Pure arbitrary-time sampling; safe for out-of-order and concurrent calls
-    // when Policy is thread-safe.
+    // when Policy is thread-safe. Endpoint and built-in discrete boundary decisions
+    // use exact canonical integer timestamps rather than floating-point progress.
     Sample<T> sample(Time local_time) const noexcept {
-        const double progress = normalized_progress(local_time);
-        if (progress == 0.0) {
+        if (duration_.nanoseconds() == 0) {
+            return (local_time < Time::zero()) ? Sample<T>::present(from_) : Sample<T>::present(to_);
+        }
+
+        if (local_time <= Time::zero()) {
             return Sample<T>::present(from_);
         }
-        if (progress == 1.0) {
+        if (local_time >= duration_.as_time()) {
             return Sample<T>::present(to_);
         }
 
-        const double eased_t = easing_.evaluate(progress);
-        if (!std::isfinite(eased_t)) {
-            return Sample<T>::failure(ErrorCode::NonFiniteValue,
-                                      "Tween easing produced a non-finite progress value.");
+        // Strictly interior: 0 < local_time < duration in canonical nanoseconds.
+        if constexpr (std::is_same_v<std::decay_t<Policy>, DiscreteInterpolation>) {
+            if (policy_.mode == DiscreteMode::LeftContinuous) {
+                return Sample<T>::present(to_);
+            }
+            return Sample<T>::present(from_);
+        } else {
+            const double progress = static_cast<double>(local_time.nanoseconds()) /
+                                    static_cast<double>(duration_.nanoseconds());
+            const double eased_t = easing_.evaluate(progress);
+            if (!std::isfinite(eased_t)) {
+                return Sample<T>::failure(ErrorCode::NonFiniteValue,
+                                          "Tween easing produced a non-finite progress value.");
+            }
+            const auto interpolated = detail::invoke_policy_interpolate(policy_, from_, to_, eased_t);
+            if (!interpolated) {
+                return Sample<T>::failure(interpolated.error());
+            }
+            return Sample<T>::present(std::move(interpolated.value()));
         }
-        const auto interpolated = detail::invoke_policy_interpolate(policy_, from_, to_, eased_t);
-        if (!interpolated) {
-            return Sample<T>::failure(interpolated.error());
-        }
-        return Sample<T>::present(std::move(interpolated.value()));
     }
 
 private:

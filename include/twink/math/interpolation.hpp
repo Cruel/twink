@@ -22,6 +22,43 @@ struct LinearTraits {
     static constexpr bool supported = false;
 };
 
+namespace detail {
+
+inline double lerp_double_safe(double from, double to, double progress) noexcept {
+    if (progress == 0.0) {
+        return from;
+    }
+    if (progress == 1.0) {
+        return to;
+    }
+    if (from == to) {
+        return from;
+    }
+    if ((from <= 0.0 && to >= 0.0) || (from >= 0.0 && to <= 0.0)) {
+        return progress * to + (1.0 - progress) * from;
+    }
+    const double diff = to - from;
+    const double candidate = from + diff * progress;
+    if (std::isfinite(candidate)) {
+        return candidate;
+    }
+    return progress * to + (1.0 - progress) * from;
+}
+
+inline double normalized_ratio_safe(double value, double in_min, double in_max) noexcept {
+    const double span = in_max - in_min;
+    const double offset = value - in_min;
+    if (std::isfinite(span) && std::isfinite(offset)) {
+        return offset / span;
+    }
+    const double half_min = in_min * 0.5;
+    const double half_max = in_max * 0.5;
+    const double half_val = value * 0.5;
+    return (half_val - half_min) / (half_max - half_min);
+}
+
+} // namespace detail
+
 template <>
 struct LinearTraits<double> {
     static constexpr bool supported = true;
@@ -29,13 +66,7 @@ struct LinearTraits<double> {
     static bool is_valid(double value) noexcept { return std::isfinite(value); }
 
     static double interpolate(double from, double to, double progress) noexcept {
-        if (progress == 0.0) {
-            return from;
-        }
-        if (progress == 1.0) {
-            return to;
-        }
-        return from + (to - from) * progress;
+        return detail::lerp_double_safe(from, to, progress);
     }
 };
 
@@ -52,9 +83,11 @@ struct LinearTraits<float> {
         if (progress == 1.0) {
             return to;
         }
-        const double a = static_cast<double>(from);
-        const double b = static_cast<double>(to);
-        return static_cast<float>(a + (b - a) * progress);
+        if (from == to) {
+            return from;
+        }
+        return static_cast<float>(
+            detail::lerp_double_safe(static_cast<double>(from), static_cast<double>(to), progress));
     }
 };
 
@@ -112,10 +145,15 @@ struct LinearInterpolation {
     }
 
     template <typename T>
-    T interpolate(const T& from, const T& to, double progress) const noexcept {
+    Result<T> interpolate(const T& from, const T& to, double progress) const noexcept {
         static_assert(LinearTraits<T>::supported,
                       "LinearInterpolation requires a type with LinearTraits support.");
-        return LinearTraits<T>::interpolate(from, to, progress);
+        const T result = LinearTraits<T>::interpolate(from, to, progress);
+        if (!LinearTraits<T>::is_valid(result)) {
+            return Result<T>::err(ErrorCode::NonFiniteValue,
+                                  "LinearInterpolation produced a non-finite value.");
+        }
+        return Result<T>::ok(result);
     }
 };
 
@@ -259,7 +297,28 @@ Result<T> remap(double value,
         return Result<T>::err(endpoints_ok.error());
     }
 
-    double t = (value - in_min) / (in_max - in_min);
+    double t = 0.0;
+    if (clamp_mode == ClampMode::ClampInput) {
+        if (in_min < in_max) {
+            if (value <= in_min) {
+                t = 0.0;
+            } else if (value >= in_max) {
+                t = 1.0;
+            } else {
+                t = detail::normalized_ratio_safe(value, in_min, in_max);
+            }
+        } else {
+            if (value >= in_min) {
+                t = 0.0;
+            } else if (value <= in_max) {
+                t = 1.0;
+            } else {
+                t = detail::normalized_ratio_safe(value, in_min, in_max);
+            }
+        }
+    } else {
+        t = detail::normalized_ratio_safe(value, in_min, in_max);
+    }
     if (!std::isfinite(t)) {
         return Result<T>::err(ErrorCode::NonFiniteValue, "Normalized remap progress overflowed.");
     }

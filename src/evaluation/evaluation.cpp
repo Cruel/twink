@@ -124,7 +124,7 @@ std::size_t OutputLayout::buffer_alignment() const noexcept {
 }
 
 bool OutputLayout::compatible_with(const OutputLayout& other) const noexcept {
-    return valid() && other.valid() && id() == other.id();
+    return valid() && other.valid() && data_ == other.data_;
 }
 
 const ChannelSlotInfo* OutputLayout::slot_info(std::size_t index) const noexcept {
@@ -217,7 +217,9 @@ void EvaluationBuffer::clear() noexcept {
 
 Result<void> EvaluationBuffer::begin_evaluation(const OutputLayout& expected_layout) noexcept {
     clear();
-    if (!layout_.compatible_with(expected_layout)) {
+    if (!layout_.compatible_with(expected_layout) ||
+        present_.size() != expected_layout.channel_count() ||
+        (expected_layout.buffer_size() > 0 && storage_ == nullptr)) {
         last_error_ = Error{ErrorCode::IncompatibleLayout,
                             "EvaluationBuffer layout is incompatible with definition."};
         return Result<void>::err(last_error_);
@@ -279,8 +281,19 @@ Result<void> HeterogeneousDefinition::evaluate(Time local_time, EvaluationBuffer
     }
 
     const std::size_t count = data_->channels.size();
+    if (count != data_->layout.channel_count()) {
+        const Error err{ErrorCode::InvalidDefinition, "HeterogeneousDefinition channel/layout mismatch."};
+        buffer.abort_evaluation(err);
+        return Result<void>::err(err);
+    }
     for (std::size_t i = 0; i < count; ++i) {
-        const auto status = data_->channels[i]->sample_into(local_time, buffer.raw_slot(i));
+        void* slot = buffer.raw_slot(i);
+        if (slot == nullptr && data_->channels[i]->type_ops().size > 0) {
+            const Error err{ErrorCode::IncompatibleLayout, "EvaluationBuffer slot storage unavailable."};
+            buffer.abort_evaluation(err);
+            return Result<void>::err(err);
+        }
+        const auto status = data_->channels[i]->sample_into(local_time, slot);
         if (!status) {
             buffer.abort_evaluation(status.error());
             return Result<void>::err(status.error());
