@@ -23,11 +23,12 @@ endfunction()
 
 # Component 1: twink::math
 # Canonical time, structured errors, fixed-point rate scaling, easing, curves,
-# range remapping, interpolation (and reactive primitives in later slices).
+# range remapping, interpolation, and reactive primitives.
 add_library(twink_math
     src/math/config.cpp
     src/math/time.cpp
     src/math/easing.cpp
+    src/math/reactive.cpp
 )
 add_library(twink::math ALIAS twink_math)
 set_target_properties(twink_math PROPERTIES EXPORT_NAME math)
@@ -79,6 +80,12 @@ if(TWINK_BUILD_TESTS)
     twink_apply_warnings(twink_math_tests)
     twink_apply_strict_settings(twink_math_tests)
     add_test(NAME twink_math_tests COMMAND twink_math_tests)
+
+    add_executable(twink_reactive_tests tests/reactive_tests.cpp)
+    target_link_libraries(twink_reactive_tests PRIVATE twink::math)
+    twink_apply_warnings(twink_reactive_tests)
+    twink_apply_strict_settings(twink_reactive_tests)
+    add_test(NAME twink_reactive_tests COMMAND twink_reactive_tests)
 
     add_executable(twink_evaluation_tests tests/evaluation_tests.cpp)
     target_link_libraries(twink_evaluation_tests PRIVATE twink::evaluation)
@@ -143,6 +150,11 @@ if(TWINK_BUILD_EXAMPLES)
     target_link_libraries(twink_keyframe_scrubbing_example PRIVATE twink::evaluation)
     twink_apply_warnings(twink_keyframe_scrubbing_example)
     twink_apply_strict_settings(twink_keyframe_scrubbing_example)
+
+    add_executable(twink_target_tracking_example examples/target_tracking.cpp)
+    target_link_libraries(twink_target_tracking_example PRIVATE twink::math)
+    twink_apply_warnings(twink_target_tracking_example)
+    twink_apply_strict_settings(twink_target_tracking_example)
 endif()
 
 twink_record_strict_report(
@@ -151,6 +163,7 @@ twink_record_strict_report(
     twink_evaluation
     twink
     twink_math_tests
+    twink_reactive_tests
     twink_evaluation_tests
     twink_procedural_tests
     twink_value_tween_tests
@@ -161,6 +174,7 @@ twink_record_strict_report(
     twink_pure_evaluation_example
     twink_procedural_example
     twink_keyframe_scrubbing_example
+    twink_target_tracking_example
 )
 
 if(TWINK_INSTALL)

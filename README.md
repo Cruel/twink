@@ -14,7 +14,8 @@ Dependencies flow strictly downward: `twink::twink` → `twink::evaluation` → 
   - Checked signed 64-bit Q31.32 fixed-point `FixedRate` (32 fractional bits; zero allowed, nonzero quantized-to-zero rejected) and atomic `ScaledCoordinate` advancement using Euclidean fractional carry (floor whole nanoseconds, nonnegative remainder) with portable 128-bit overflow checks and no commit on failure.
   - All 31 built-in `EasingPreset` equations evaluated in double precision (with float convenience overloads, exact endpoints, and preserved intentional overshoot), validated `CubicBezierEasing` (double-precision inversion, `x1`/`x2` in `[0, 1]`, unrestricted `y1`/`y2`), and `Easing` value wrapper.
   - `LinearInterpolation` (`float`, `double`, fixed-size `std::array<float/double, N>`), `DiscreteInterpolation` (`RightContinuous` default, `LeftContinuous` optional), custom interpolation policies receiving unclamped eased progress, `lerp`, and eased range `remap`.
-  - *(Future slices add curves/paths in #4 and reactive damping/springs in #6.)*
+  - Allocation-free reactive motion with exponential `DampedValue`, velocity-aware `SmoothDamp`, and configurable `Spring` for `float`, `double` and fixed-size `std::array` of either type.
+  - *(A future slice adds curves/paths in #4.)*
 - **`twink::evaluation`** (`<twink/evaluation.hpp>`):
   - Pure, allocation-free two-endpoint `Tween<T, Policy>` (arbitrary-time sampling; nonzero duration holds endpoints outside `[0, duration]`; zero duration returns source before `0` and destination at/after `0`; no clock, callbacks, manager, or target writes).
   - Self-contained `ValueTween<T, Policy>` for interruptible, explicit-delta transitions with allocation-free scalar operations.
@@ -81,6 +82,26 @@ int main() {
 - `update(delta)` accepts a canonical `Duration`, a nonnegative `Time`, or a chrono duration. Chrono input rounds toward zero to signed 64-bit nanoseconds. Negative and nonfinite deltas, conversion or elapsed-time overflow, and sampling errors leave state unchanged. A representable update at or past the endpoint completes at the exact destination.
 - A nonzero transition starts active at progress `0`. Progress reports the raw elapsed fraction in `[0, 1]` even when easing overshoots. A zero-duration transition immediately completes at the destination with progress `1`. `cancel()` holds the current value and progress with cancelled status. `restart()` reuses the retained definition, including after cancellation or completion. `snap(value)` sets the exact value, clears the definition, and returns to idle with progress `1`. Restart fails while idle.
 - The controller owns its current value and retained definition by value. The definition stores the interpolation policy and easing by value. A custom easing is a nonthrowing function pointer. Consumer code keeps any referenced policy data and function code valid for the lifetime of the definitions that use them. Value and policy operations must be nonthrowing, and pure sampling requires deterministic policies.
+
+## Reactive motion
+
+Feed each update an explicit target and canonical `Duration` or signed `Time` delta. Valid zero deltas preserve the entire state, including when settling is enabled. Negative deltas and nonfinite targets return an error and preserve state. All initial values and supplied state components must be finite. Updates that cannot produce a finite state representable by the chosen type fail without committing a partial state.
+
+| Primitive | Positive finite parameters | State |
+| --- | --- | --- |
+| `DampedValue<T>` | Half-life in seconds, or a time constant in seconds | Value |
+| `SmoothDamp<T>` | Critical response time constant in seconds, with an optional maximum speed in value units per second | Value and velocity |
+| `Spring<T>` | Natural angular frequency in radians per second, or stiffness for unit mass (frequency squared), plus a dimensionless damping ratio | Value and velocity |
+
+Damped Value halves the distance in one half-life. Its time constant is the time to retain `1/e` of the distance. SmoothDamp uses the critical second-order response with natural angular frequency `1 / time_constant`. Spring uses the damped oscillator response, with ratios below, equal to, and above one giving underdamped, critical, and overdamped motion. Supplied velocity can carry even critical or overdamped motion across the target.
+
+Read state with `value()`, `velocity()` or `state()` where applicable. Use validated `replace_value()` for Damped Value and `replace_state({value, velocity})` for SmoothDamp and Spring. `snap(value)` assigns the value immediately and clears any velocity. Settling is disabled by default or when explicitly set to `std::nullopt`. Providing a finite, nonnegative position tolerance and, for velocity-aware motion, a finite, nonnegative velocity tolerance enables an exact target Snap once both applicable tolerances pass. Position is in value units and velocity is in value units per second. Tolerances use absolute magnitude for scalars and Euclidean norm for arrays.
+
+With a SmoothDamp speed limit, each positive update solves the uncapped motion, caps the magnitude of the proposed displacement to `max_speed * delta_seconds`, and caps the stored velocity magnitude to `max_speed`. The limit acts on the whole array's Euclidean norm. A settling Snap must fit the same displacement budget from the start of the step. Explicit state replacement can supply any finite velocity. The cap takes effect on the next positive update.
+
+Uncapped updates with settling disabled use analytic constant-target evolution. For example, the double-precision tests compare a half-second step against 50 ten-millisecond steps with an absolute tolerance of `2e-13` in value units and value units per second for their test states. Rounding varies with state magnitude, step count, and representation. Discrete speed caps, settling, and different target histories can yield different states across partitions.
+
+Build the examples with `TWINK_BUILD_EXAMPLES=ON` and run `twink_target_tracking_example` to see all three responses follow a changing target. See [examples/target_tracking.cpp](examples/target_tracking.cpp).
 
 ## Building and Strict Mode (`TWINK_STRICT=ON`)
 

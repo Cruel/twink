@@ -7,4 +7,5 @@
 #include <twink/math/easing.hpp>
 #include <twink/math/error.hpp>
 #include <twink/math/interpolation.hpp>
+#include <twink/math/reactive.hpp>
 #include <twink/math/time.hpp>
