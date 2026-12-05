@@ -1,36 +1,57 @@
 cmake_minimum_required(VERSION 3.16)
-
 project(twink_standalone_consumer LANGUAGES CXX)
 
-# Exercise both lowercase and capitalized package discovery with COMPONENTS.
-find_package(twink CONFIG REQUIRED COMPONENTS math evaluation twink)
-find_package(Twink CONFIG REQUIRED COMPONENTS math evaluation twink)
+set(TWINK_CONSUMPTION "installed" CACHE STRING "installed, subdirectory, or fetchcontent")
+set(TWINK_COMPONENT "all" CACHE STRING "math, evaluation, twink, or all")
+get_filename_component(TWINK_SOURCE "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+set(TWINK_STRICT ON CACHE BOOL "Strict consumer and source library" FORCE)
+include("${TWINK_SOURCE}/cmake/TwinkStrict.cmake")
+twink_configure_strict_toolchain()
 
-function(consumer_apply_strict target_name)
-    set_target_properties(${target_name} PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(MSVC OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-        target_compile_options(${target_name} PRIVATE /W4 /permissive- /GR- /EHs-c- /Zc:__cplusplus)
-        target_compile_definitions(${target_name} PRIVATE _HAS_EXCEPTIONS=0 TWINK_STRICT_ENFORCED=1)
-    elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
-        target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic -fno-rtti -fno-exceptions)
-        target_compile_definitions(${target_name} PRIVATE TWINK_STRICT_ENFORCED=1)
+if(TWINK_COMPONENT STREQUAL "all")
+    set(components math evaluation twink)
+elseif(TWINK_COMPONENT MATCHES "^(math|evaluation|twink)$")
+    set(components "${TWINK_COMPONENT}")
+else()
+    message(FATAL_ERROR "Unknown Twink component: ${TWINK_COMPONENT}")
+endif()
+
+if(TWINK_CONSUMPTION STREQUAL "installed")
+    find_package(twink CONFIG REQUIRED COMPONENTS ${components})
+    find_package(Twink CONFIG REQUIRED COMPONENTS ${components})
+elseif(TWINK_CONSUMPTION STREQUAL "subdirectory" OR TWINK_CONSUMPTION STREQUAL "fetchcontent")
+    set(TWINK_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(TWINK_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(TWINK_INSTALL OFF CACHE BOOL "" FORCE)
+    if(TWINK_CONSUMPTION STREQUAL "subdirectory")
+        add_subdirectory("${TWINK_SOURCE}" twink-source EXCLUDE_FROM_ALL)
     else()
-        message(FATAL_ERROR "Unsupported compiler '${CMAKE_CXX_COMPILER_ID}' for strict standalone consumer.")
+        include(FetchContent)
+        # Exercise the real FetchContent workflow using the checkout under
+        # certification, not an unrelated published commit or a network fetch.
+        FetchContent_Declare(twink SOURCE_DIR "${TWINK_SOURCE}")
+        FetchContent_MakeAvailable(twink)
     endif()
-endfunction()
+else()
+    message(FATAL_ERROR "Unknown Twink consumption mode: ${TWINK_CONSUMPTION}")
+endif()
 
-add_executable(standalone_math_consumer math_only.cpp)
-target_link_libraries(standalone_math_consumer PRIVATE twink::math)
-consumer_apply_strict(standalone_math_consumer)
+enable_testing()
+foreach(component IN LISTS components)
+    if(component STREQUAL "twink")
+        set(name standalone_full_consumer)
+        set(source full_shell.cpp)
+    else()
+        set(name standalone_${component}_consumer)
+        set(source ${component}_only.cpp)
+    endif()
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE twink::${component})
+    twink_apply_strict_settings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    list(APPEND consumer_targets ${name})
+endforeach()
 
-add_executable(standalone_evaluation_consumer evaluation_only.cpp)
-target_link_libraries(standalone_evaluation_consumer PRIVATE twink::evaluation)
-consumer_apply_strict(standalone_evaluation_consumer)
-
-add_executable(standalone_full_consumer full_shell.cpp)
-target_link_libraries(standalone_full_consumer PRIVATE twink::twink)
-consumer_apply_strict(standalone_full_consumer)
+twink_record_strict_report(
+    "${CMAKE_CURRENT_BINARY_DIR}/twink_consumer_flags_$<CONFIG>.txt"
+    ${consumer_targets})

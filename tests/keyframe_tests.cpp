@@ -16,31 +16,7 @@
 
 #include "test_helpers.hpp"
 
-namespace {
-std::atomic_size_t allocations{0};
-
-void* count_allocation(std::size_t size) noexcept {
-    allocations.fetch_add(1, std::memory_order_relaxed);
-    return std::malloc(size == 0 ? 1 : size);
-}
-}
-
-void* operator new(std::size_t size) {
-    if (auto* memory = count_allocation(size)) {
-        return memory;
-    }
-    std::abort();
-}
-
-void* operator new[](std::size_t size) { return ::operator new(size); }
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept { return count_allocation(size); }
-void* operator new[](std::size_t size, const std::nothrow_t&) noexcept { return count_allocation(size); }
-void operator delete(void* memory) noexcept { std::free(memory); }
-void operator delete[](void* memory) noexcept { ::operator delete(memory); }
-void operator delete(void* memory, std::size_t) noexcept { ::operator delete(memory); }
-void operator delete[](void* memory, std::size_t) noexcept { ::operator delete(memory); }
-void operator delete(void* memory, const std::nothrow_t&) noexcept { ::operator delete(memory); }
-void operator delete[](void* memory, const std::nothrow_t&) noexcept { ::operator delete(memory); }
+#include "allocation_probe.hpp"
 
 namespace {
 
@@ -445,6 +421,7 @@ void test_prepared_scalar_and_array_sampling_does_not_allocate() {
     }
     require(allocations.load(std::memory_order_relaxed) == before,
             "prepared scalar and array samples allocate no ordinary heap storage");
+    std::cout << "Keyframe scalar/array (700 queries): 0 allocations\n";
 }
 
 void test_prepared_curves_and_paths_do_not_allocate() {
@@ -465,6 +442,7 @@ void test_prepared_curves_and_paths_do_not_allocate() {
     }
     require(allocations.load(std::memory_order_relaxed) == before,
             "prepared curve and path sampling allocates no ordinary heap storage");
+    std::cout << "Prepared Hermite/waypoint (2000 queries): 0 allocations\n";
 }
 
 #if defined(TWINK_TEST_CONCURRENT_SAMPLING)

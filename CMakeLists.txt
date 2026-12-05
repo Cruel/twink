@@ -10,6 +10,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/TwinkStrict.cmake)
 option(TWINK_STRICT "Enforce strict C++17 (no extensions), no-RTTI, and no-exceptions settings" OFF)
 option(TWINK_BUILD_TESTS "Build twink tests" OFF)
 option(TWINK_BUILD_EXAMPLES "Build twink examples" OFF)
+option(TWINK_CALLGRIND_WITNESS "Enable optional native Callgrind scaling test" ON)
 option(TWINK_INSTALL "Install twink targets and package files" ON)
 
 twink_configure_strict_toolchain()
@@ -136,7 +137,7 @@ if(TWINK_BUILD_TESTS)
     twink_apply_strict_settings(twink_keyframe_tests)
     add_test(NAME twink_keyframe_tests COMMAND twink_keyframe_tests)
 
-    if(NOT EMSCRIPTEN AND UNIX AND NOT APPLE)
+    if(TWINK_CALLGRIND_WITNESS AND NOT EMSCRIPTEN AND UNIX AND NOT APPLE)
         find_program(TWINK_VALGRIND_EXECUTABLE valgrind)
         find_program(TWINK_BASH_EXECUTABLE bash)
         check_include_file_cxx("valgrind/callgrind.h" TWINK_HAVE_CALLGRIND_H)
@@ -189,6 +190,21 @@ if(TWINK_BUILD_TESTS)
     twink_apply_strict_settings(twink_manager_tests)
     add_test(NAME twink_manager_tests COMMAND twink_manager_tests)
 
+    if(TWINK_STRICT)
+        foreach(component math evaluation twink)
+            if(component STREQUAL "twink")
+                set(fixture full_shell)
+            else()
+                set(fixture ${component}_only)
+            endif()
+            add_executable(twink_certify_${component} tests/standalone_consumer/${fixture}.cpp)
+            target_link_libraries(twink_certify_${component} PRIVATE twink::${component})
+            twink_apply_warnings(twink_certify_${component})
+            twink_apply_strict_settings(twink_certify_${component})
+            add_test(NAME twink_certify_${component} COMMAND twink_certify_${component})
+        endforeach()
+    endif()
+
     add_executable(twink_full_consumer tests/consumers/full_consumer.cpp)
     target_link_libraries(twink_full_consumer PRIVATE twink::twink)
     twink_apply_warnings(twink_full_consumer)
@@ -203,7 +219,7 @@ if(TWINK_BUILD_EXAMPLES)
     twink_apply_strict_settings(twink_managed_properties_example)
 
     add_executable(twink_pure_evaluation_example examples/pure_evaluation.cpp)
-    target_link_libraries(twink_pure_evaluation_example PRIVATE twink::twink)
+    target_link_libraries(twink_pure_evaluation_example PRIVATE twink::evaluation)
     twink_apply_warnings(twink_pure_evaluation_example)
     twink_apply_strict_settings(twink_pure_evaluation_example)
 
@@ -231,6 +247,12 @@ if(TWINK_BUILD_EXAMPLES)
     target_link_libraries(twink_target_tracking_example PRIVATE twink::math)
     twink_apply_warnings(twink_target_tracking_example)
     twink_apply_strict_settings(twink_target_tracking_example)
+
+    if(TWINK_BUILD_TESTS)
+        foreach(example managed_properties pure_evaluation procedural keyframe_scrubbing curve_path timeline_scrubbing target_tracking)
+            add_test(NAME twink_${example}_example COMMAND twink_${example}_example)
+        endforeach()
+    endif()
 endif()
 
 twink_record_strict_report(
@@ -250,6 +272,9 @@ twink_record_strict_report(
     twink_math_consumer
     twink_evaluation_consumer
     twink_full_consumer
+    twink_certify_math
+    twink_certify_evaluation
+    twink_certify_twink
     twink_playback_evaluation_tests
     twink_playback_player_tests
     twink_manager_tests
@@ -287,13 +312,13 @@ if(TWINK_INSTALL)
         VERSION ${PROJECT_VERSION}
         COMPATIBILITY SameMajorVersion
     )
-    configure_file(${CMAKE_CURRENT_BINARY_DIR}/TwinkConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/twinkConfig.cmake COPYONLY)
-    configure_file(${CMAKE_CURRENT_BINARY_DIR}/TwinkConfigVersion.cmake ${CMAKE_CURRENT_BINARY_DIR}/twinkConfigVersion.cmake COPYONLY)
+    configure_file(${CMAKE_CURRENT_BINARY_DIR}/TwinkConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/twink-config.cmake COPYONLY)
+    configure_file(${CMAKE_CURRENT_BINARY_DIR}/TwinkConfigVersion.cmake ${CMAKE_CURRENT_BINARY_DIR}/twink-config-version.cmake COPYONLY)
     install(FILES
         ${CMAKE_CURRENT_BINARY_DIR}/TwinkConfig.cmake
         ${CMAKE_CURRENT_BINARY_DIR}/TwinkConfigVersion.cmake
-        ${CMAKE_CURRENT_BINARY_DIR}/twinkConfig.cmake
-        ${CMAKE_CURRENT_BINARY_DIR}/twinkConfigVersion.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/twink-config.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/twink-config-version.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/twink
     )
 endif()

@@ -15,7 +15,7 @@ Dependencies flow strictly downward: `twink::twink` → `twink::evaluation` → 
   - All 31 built-in `EasingPreset` equations evaluated in double precision (with float convenience overloads, exact endpoints, and preserved intentional overshoot), validated `CubicBezierEasing` (double-precision inversion, `x1`/`x2` in `[0, 1]`, unrestricted `y1`/`y2`), and `Easing` value wrapper.
   - `LinearInterpolation` (`float`, `double`, fixed-size `std::array<float/double, N>`), `DiscreteInterpolation` (`RightContinuous` default, `LeftContinuous` optional), custom interpolation policies receiving unclamped eased progress, `lerp`, and eased range `remap`.
   - Allocation-free reactive motion with exponential `DampedValue`, velocity-aware `SmoothDamp`, and configurable `Spring` for `float`, `double` and fixed-size `std::array` of either type.
-  - *(A future slice adds curves/paths in #4.)*
+  - Cubic Hermite segments, automatic/monotonic/flat tangents and generic Catmull–Rom/linear waypoint paths through the shared evaluation layer.
 - **`twink::evaluation`** (`<twink/evaluation.hpp>`):
   - Pure, allocation-free two-endpoint `Tween<T, Policy>` (arbitrary-time sampling; nonzero duration holds endpoints outside `[0, duration]`; zero duration returns source before `0` and destination at/after `0`; no clock, callbacks, manager, or target writes).
   - Self-contained `ValueTween<T, Policy>` for interruptible, explicit-delta transitions with allocation-free scalar operations.
@@ -306,18 +306,20 @@ Options:
 - `TWINK_STRICT` (default `OFF`): enforce strict C++17 (no extensions), no-RTTI, and no-exceptions settings.
 - `TWINK_BUILD_TESTS` (default `OFF`): build unit tests and independent component consumer tests.
 - `TWINK_BUILD_EXAMPLES` (default `OFF`): build runnable examples.
+- `TWINK_CALLGRIND_WITNESS` (default `ON`): enable the optional native Callgrind test when its prerequisites are present.
 - `TWINK_INSTALL` (default `ON`): install library targets, headers, and CMake config files.
 
-## Cutover Status & Former Playback Test Coverage
+## Certification
 
-Issue #2 performs a green cutover from the legacy 0.1 property-tween API to the modular C++17 math and evaluation foundation without keeping legacy compatibility shims. Behavioral coverage from the former `tests/twink_tests.cpp` is tracked across slices as follows:
+See [docs/certification.md](docs/certification.md) for the contract and gate audit. The CI matrix exercises strict Debug/Release GCC, Clang, MSVC and Emscripten builds, runs all available tests and examples, and configures nine independent consumer builds per gate (each component in each of the installed, add_subdirectory and FetchContent modes).
 
-| Former 0.1 test coverage | Tracking slice |
-| --- | --- |
-| Easing equations vs. independent mathematical references | **#2 (delivered & expanded to all 31 presets + cubic Bézier)** |
-| Scalar & multi-value (`float[2]`) interpolation | **#2 (pure `Tween<double>` / `Tween<std::array<float, N>>`)**; property binding in **#12** |
-| Self-contained interruptible scalar value transition | **#5 (delivered as `ValueTween`)** |
-| Standalone deterministic playback & exact completion | **#10** (`Player`) |
-| Delays, repeats, and ping-pong / yoyo traversal | **#11** (playback traversal, looping, Markers) |
-| Managed lifecycle, explicit release, and property bindings | **#12** (Bindings & Manager) |
-| Completion callbacks & safe chaining | **#13** (Callback delivery) |
+Run a gate locally with Python 3, CMake, Ninja and the selected compiler. Linux native gates require Valgrind and its Callgrind headers for the instruction-count witness.
+
+```bash
+python3 scripts/certify.py --compiler g++ --config Debug --out /tmp/twink-gcc-debug
+python3 scripts/certify.py --compiler clang++ --config Debug --sanitize --out /tmp/twink-sanitized
+```
+
+For MSVC, run the same script with `--compiler msvc` in a Visual Studio developer command prompt. For WebAssembly, activate the Emscripten SDK (CI uses 4.0.10), ensure Node and Ninja are on PATH, and use `--compiler emscripten`; `emcmake cmake` configures the toolchain and CTest uses its Node emulator for tests/examples and consumers. The cross-compiling gate is single-threaded; native concurrency tests and Callgrind are not supported in that runner. ASan/UBSan/leak checks run on native Linux; the sanitizer build intentionally omits the incompatible Callgrind witness, which is exercised in the regular Linux gates.
+
+The script prints actual compiler flag verification, link dependency evidence, test output (including allocation counts and lookup instruction scaling), and independent consumer results. A missing or failing required compiler/configuration gate is not a certification pass.

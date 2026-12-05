@@ -6,67 +6,11 @@
 #include <limits>
 #include <new>
 
-#if defined(_MSC_VER)
-#include <malloc.h>
-#endif
-
 #include <twink/evaluation.hpp>
 
 #include "test_helpers.hpp"
 
-namespace {
-
-// This executable is single-threaded. Count ordinary and aligned allocations,
-// including those made through the library's default nothrow and array forms.
-std::size_t allocations = 0;
-
-void* count_allocation(void* memory) {
-    if (memory == nullptr) {
-#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
-        throw std::bad_alloc{};
-#else
-        std::abort();
-#endif
-    }
-    ++allocations;
-    return memory;
-}
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    return count_allocation(std::malloc(size == 0 ? 1 : size));
-}
-
-void operator delete(void* memory) noexcept { std::free(memory); }
-void operator delete(void* memory, std::size_t) noexcept { ::operator delete(memory); }
-
-void* operator new(std::size_t size, std::align_val_t alignment) {
-    const auto align = static_cast<std::size_t>(alignment);
-#if defined(_MSC_VER)
-    return count_allocation(_aligned_malloc(size == 0 ? 1 : size, align));
-#else
-    // aligned_alloc requires a positive multiple of alignment.
-    const auto remainder = size % align;
-    const auto padding = size == 0 ? align : (align - remainder) % align;
-    if (size > std::numeric_limits<std::size_t>::max() - padding) {
-        return count_allocation(nullptr);
-    }
-    return count_allocation(std::aligned_alloc(align, size + padding));
-#endif
-}
-
-void operator delete(void* memory, std::align_val_t) noexcept {
-#if defined(_MSC_VER)
-    _aligned_free(memory);
-#else
-    std::free(memory);
-#endif
-}
-
-void operator delete(void* memory, std::size_t, std::align_val_t alignment) noexcept {
-    ::operator delete(memory, alignment);
-}
+#include "allocation_probe.hpp"
 
 namespace {
 
@@ -84,10 +28,12 @@ using twink_test::require;
 using twink_test::require_near;
 
 struct NoAllocations {
-    const std::size_t initial = allocations;
+    const std::size_t initial = allocations.load(std::memory_order_relaxed);
 
     ~NoAllocations() {
-        require(allocations == initial, "scalar Value Tween operations allocate no C++ heap storage");
+        const auto count = allocations.load(std::memory_order_relaxed) - initial;
+        require(count == 0, "scalar Value Tween operations allocate no C++ heap storage");
+        std::cout << "Value Tween window: " << count << " allocations\n";
     }
 };
 

@@ -6,6 +6,7 @@
 #include <iostream>
 
 #include <twink/evaluation.hpp>
+#include "integrated_fixture.hpp"
 
 int main() {
     const auto info = twink::evaluation_build_info();
@@ -79,6 +80,11 @@ int main() {
     if (!sample.is_present() || sample.value() != 5.0 ||
         !snapshot.value().definition().marker_track().crossings(twink::Time::zero(), twink::Time::from_nanoseconds(110), crossings) ||
         crossings.size() != 2 || !crossings.at(0)->payload<int>() || *crossings.at(0)->payload<int>() != 42) return 1;
+
+    const auto integrated = twink_cert::make_timeline();
+    if (!integrated) return 1;
+    auto integrated_buffer = twink::EvaluationBuffer::create(integrated.value().output_layout());
+    if (!integrated_buffer || !twink_cert::pure_contract(integrated.value(), integrated_buffer.value())) return 1;
 
     std::cout << "standalone_evaluation_consumer passed\n";
     return 0;

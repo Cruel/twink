@@ -4,6 +4,7 @@
 #include <iostream>
 
 #include <twink/twink.hpp>
+#include "integrated_fixture.hpp"
 
 int main() {
     const auto info = twink::twink_build_info();
@@ -47,6 +48,38 @@ int main() {
         std::cerr << "Standalone Manager did not apply and retain the terminal sample.\n";
         return 1;
     }
+
+    const auto integrated = twink_cert::make_timeline();
+    if (!integrated) return 1;
+    const auto& timeline = integrated.value();
+    auto first = twink::Player<twink::HeterogeneousDefinition>::create(timeline.definition()).value();
+    auto second = twink::Player<twink::HeterogeneousDefinition>::create(timeline.definition()).value();
+    for (const auto& expected : twink_cert::samples) {
+        if (!first.seek(twink_cert::ns(expected.time)) ||
+            !twink_cert::matches(first.current_sample(), timeline, expected) ||
+            second.state() != twink::PlayerState::Idle) return 1;
+    }
+    if (!second.seek(twink_cert::ns(2)) ||
+        !twink_cert::matches(second.current_sample(), timeline, twink_cert::samples[1]) ||
+        !twink_cert::matches(first.current_sample(), timeline, twink_cert::samples[6])) return 1;
+    double gain = -1.;
+    twink_cert::Vec position{};
+    bool enabled = false;
+    twink::TimelineBindings bindings;
+    if (!bindings.add(timeline.channel<double>(twink_cert::gain()).value(), twink::Binding<double>::reference(gain)) ||
+        !bindings.add(timeline.channel<twink_cert::Vec>(twink_cert::path()).value(), twink::Binding<twink_cert::Vec>::reference(position)) ||
+        !bindings.add(timeline.channel<bool>(twink_cert::mode()).value(), twink::Binding<bool>::reference(enabled))) return 1;
+    auto handle = manager.add(timeline.definition(), bindings);
+    if (!handle || !manager.reserve_dispatch(8)) return 1;
+    int markers = 0, finished = 0;
+    auto observer = manager.subscribe(handle.value(), twink::EventKind::Marker, [&] { ++markers; });
+    if (!observer || !manager.on_complete(handle.value(), [&] {
+        if (gain == 0. && position == twink_cert::Vec{4.,0.} && enabled) ++finished;
+    })) return 1;
+    const auto delivery = twink::ManagedEventBuffer::dispatch_only();
+    if (!manager.play(handle.value(), delivery) || !manager.update(twink_cert::ns(2), delivery) ||
+        std::fabs(gain - 3.) > 1e-12 || position != twink_cert::Vec{0.875,2.25} || enabled ||
+        !manager.update(twink_cert::ns(14), delivery) || markers != 2 || finished != 1) return 1;
 
     std::cout << "standalone_full_consumer passed\n";
     return 0;

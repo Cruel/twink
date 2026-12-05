@@ -10,28 +10,7 @@
 
 #include "test_helpers.hpp"
 
-namespace {
-
-bool measuring_allocations = false;
-std::size_t allocation_count = 0;
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (measuring_allocations) {
-        ++allocation_count;
-    }
-    if (void* memory = std::malloc(size == 0 ? 1 : size)) {
-        return memory;
-    }
-    std::abort();
-}
-
-void* operator new[](std::size_t size) { return ::operator new(size); }
-void operator delete(void* memory) noexcept { std::free(memory); }
-void operator delete[](void* memory) noexcept { ::operator delete(memory); }
-void operator delete(void* memory, std::size_t) noexcept { ::operator delete(memory); }
-void operator delete[](void* memory, std::size_t) noexcept { ::operator delete[](memory); }
+#include "allocation_probe.hpp"
 
 namespace {
 
@@ -329,26 +308,38 @@ void invalid_velocity_aware_parameters_and_state() {
 template <typename Motion, typename T>
 void require_allocation_free(Motion motion, const T& target) {
     constexpr auto delta = Time::from_nanoseconds(16'000'000);
-    allocation_count = 0;
-    measuring_allocations = true;
+    const auto before = allocations.load(std::memory_order_relaxed);
     bool valid = motion.snap(T{}).has_value();
     for (int i = 0; i < 100; ++i) {
         valid = motion.update(target, delta).has_value() && valid;
     }
-    measuring_allocations = false;
+    const auto count = allocations.load(std::memory_order_relaxed) - before;
     require(valid && motion.value() != T{}, "measured updates execute and affect state");
-    require(allocation_count == 0, "ordinary Snap and repeated steps allocate no heap memory");
+    require(count == 0, "ordinary Snap and repeated steps allocate no heap memory");
+    std::cout << "Reactive window (snap + 100 updates): " << count << " allocations\n";
+}
+
+template <typename T>
+void allocation_windows() {
+    using Vec = std::array<T, 2>;
+    const Vec target{T(3), T(-4)};
+    require_allocation_free(twink::DampedValue<T>::from_half_life(T(0), 0.5).value(), T(2));
+    require_allocation_free(twink::DampedValue<Vec>::from_half_life({}, 0.5).value(), target);
+    for (double max_speed : {1.0, 10.0}) {
+        require_allocation_free(twink::SmoothDamp<T>::create(T(0), 0.5, max_speed).value(), T(2));
+        require_allocation_free(twink::SmoothDamp<Vec>::create({}, 0.5, max_speed).value(), target);
+    }
+    require_allocation_free(twink::SmoothDamp<T>::create(T(0), 0.5).value(), T(2));
+    require_allocation_free(twink::SmoothDamp<Vec>::create({}, 0.5).value(), target);
+    for (double ratio : {0.4, 1.0, 1.4}) {
+        require_allocation_free(twink::Spring<T>::from_stiffness(T(0), 4.0, ratio).value(), T(2));
+        require_allocation_free(twink::Spring<Vec>::from_stiffness({}, 4.0, ratio).value(), target);
+    }
 }
 
 void allocation_free_scalar_and_array_motion() {
-    using Vec = std::array<float, 2>;
-    const Vec target{3.0f, -4.0f};
-    require_allocation_free(twink::DampedValue<float>::from_half_life(0.0f, 0.5).value(), 2.0f);
-    require_allocation_free(twink::DampedValue<Vec>::from_half_life({}, 0.5).value(), target);
-    require_allocation_free(twink::SmoothDamp<float>::create(0.0f, 0.5).value(), 2.0f);
-    require_allocation_free(twink::SmoothDamp<Vec>::create({}, 0.5, 1.0).value(), target);
-    require_allocation_free(twink::Spring<float>::from_stiffness(0.0f, 4.0, 0.4).value(), 2.0f);
-    require_allocation_free(twink::Spring<Vec>::from_stiffness({}, 4.0, 1.4).value(), target);
+    allocation_windows<float>();
+    allocation_windows<double>();
 }
 
 } // namespace

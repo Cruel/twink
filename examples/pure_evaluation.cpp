@@ -9,7 +9,7 @@
 #include <chrono>
 #include <iostream>
 
-#include <twink/twink.hpp>
+#include <twink/evaluation.hpp>
 
 int main() {
     using twink::ContractDefinitionBuilder;

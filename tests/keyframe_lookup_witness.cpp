@@ -10,33 +10,7 @@
 #include <twink/evaluation/keyframe.hpp>
 #include <valgrind/callgrind.h>
 
-namespace {
-
-std::size_t allocations = 0;
-
-void* count_allocation(std::size_t size) noexcept {
-    ++allocations;
-    return std::malloc(size == 0 ? 1 : size);
-}
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (auto* memory = count_allocation(size)) {
-        return memory;
-    }
-    std::abort();
-}
-
-void* operator new[](std::size_t size) { return ::operator new(size); }
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept { return count_allocation(size); }
-void* operator new[](std::size_t size, const std::nothrow_t&) noexcept { return count_allocation(size); }
-void operator delete(void* memory) noexcept { std::free(memory); }
-void operator delete[](void* memory) noexcept { std::free(memory); }
-void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
-void operator delete[](void* memory, std::size_t) noexcept { std::free(memory); }
-void operator delete(void* memory, const std::nothrow_t&) noexcept { std::free(memory); }
-void operator delete[](void* memory, const std::nothrow_t&) noexcept { std::free(memory); }
+#include "allocation_probe.hpp"
 
 int main(int argc, char* argv[]) {
     if (argc != 2) {
@@ -70,7 +44,7 @@ int main(int argc, char* argv[]) {
         expected += static_cast<double>(tick);
     }
 
-    const std::size_t before = allocations;
+    const std::size_t before = allocations.load(std::memory_order_relaxed);
     CALLGRIND_START_INSTRUMENTATION;
     double sum = 0;
     for (const auto query : queries) {

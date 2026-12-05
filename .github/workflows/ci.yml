@@ -3,63 +3,82 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
-  build-and-test:
-    name: Build and test (${{ matrix.compiler }}, ${{ matrix.build_type }})
+  certification:
+    name: Strict ${{ matrix.compiler }} ${{ matrix.config }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: g++
+            os: ubuntu-latest
+            config: Debug
+          - compiler: g++
+            os: ubuntu-latest
+            config: Release
+          - compiler: clang++
+            os: ubuntu-latest
+            config: Debug
+          - compiler: clang++
+            os: ubuntu-latest
+            config: Release
+          - compiler: msvc
+            os: windows-latest
+            config: Debug
+          - compiler: msvc
+            os: windows-latest
+            config: Release
+          - compiler: emscripten
+            os: ubuntu-latest
+            config: Debug
+          - compiler: emscripten
+            os: ubuntu-latest
+            config: Release
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: matrix.compiler == 'msvc'
+        with:
+          arch: x64
+      - uses: mymindstorm/setup-emsdk@v14
+        if: matrix.compiler == 'emscripten'
+        with:
+          version: 4.0.10
+      - name: Install Callgrind witness prerequisites
+        if: matrix.compiler == 'g++' || matrix.compiler == 'clang++'
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+      - name: Build, test, install, and certify nine independent consumers
+        shell: bash
+        run: |
+          set -o pipefail
+          python scripts/certify.py --compiler "${{ matrix.compiler }}" --config "${{ matrix.config }}" --out "${{ runner.temp }}/twink-certification" --jobs 4 2>&1 | tee certification.log
+      - name: Preserve certification log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strict-${{ matrix.compiler }}-${{ matrix.config }}
+          path: certification.log
+
+  sanitizers:
+    name: ASan UBSan LSan (${{ matrix.compiler }})
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         compiler: [g++, clang++]
-        build_type: [Debug, Release]
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Configure (strict C++17, no RTTI, no exceptions)
-        run: >
-          cmake -S . -B build
-          -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
-          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-          -DTWINK_STRICT=ON
-          -DTWINK_BUILD_TESTS=ON
-          -DTWINK_BUILD_EXAMPLES=ON
-
-      - name: Record resolved target flags and actual compiler invocations
+      - uses: actions/checkout@v6
+      - name: Build and run full suite with native sanitizers
+        shell: bash
         run: |
-          cat "build/twink_strict_flags_${{ matrix.build_type }}.txt"
-          python3 -c '
-          import json
-          with open("build/compile_commands.json") as f:
-              cmds = json.load(f)
-          for entry in cmds:
-              cmd = entry["command"]
-              src = entry["file"]
-              for flag in ["-std=c++17", "-fno-rtti", "-fno-exceptions", "-DTWINK_STRICT_ENFORCED=1"]:
-                  assert flag in cmd, f"Missing {flag} in {src}: {cmd}"
-          print(f"Verified actual compiler flags on all {len(cmds)} translation units.")
-          '
-
-      - name: Build
-        run: cmake --build build --config ${{ matrix.build_type }} --parallel
-
-      - name: Test
-        run: ctest --test-dir build -C ${{ matrix.build_type }} --output-on-failure
-
-      - name: Run example
-        run: ./build/twink_pure_evaluation_example
-
-      - name: Install and verify independent standalone consumers
-        run: |
-          cmake --install build --prefix "$RUNNER_TEMP/twink-install"
-          cmake -S tests/standalone_consumer -B "$RUNNER_TEMP/consumer-build" \
-            -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} \
-            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
-            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/twink-install" \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-          cmake --build "$RUNNER_TEMP/consumer-build" --config ${{ matrix.build_type }} --parallel
-          "$RUNNER_TEMP/consumer-build/standalone_math_consumer"
-          "$RUNNER_TEMP/consumer-build/standalone_evaluation_consumer"
-          "$RUNNER_TEMP/consumer-build/standalone_full_consumer"
+          set -o pipefail
+          python scripts/certify.py --compiler "${{ matrix.compiler }}" --config Debug --sanitize --out "${{ runner.temp }}/twink-sanitized" --jobs 4 2>&1 | tee sanitizer.log
+      - name: Preserve sanitizer log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitizers-${{ matrix.compiler }}
+          path: sanitizer.log
