@@ -23,7 +23,8 @@ Dependencies flow strictly downward: `twink::twink` → `twink::evaluation` → 
   - Procedural Animation Definitions from analytical sine oscillation (`make_sine`) or custom time samplers (`make_procedural<T>`), both returning the shared `TypedDefinition`.
   - Typed, inspectable Keyframe Tracks with linear, step and cubic Hermite segments, arbitrary-time sampling and independent pre/post extrapolation. See [the keyframe scrubbing example](examples/keyframe_scrubbing.cpp).
   - Pure `twink::evaluation::map_once` maps a scaled transport coordinate and explicit directions to local time, playback phase, and raw progress.
-  - *(Future slices add Timelines & Markers in #8–#9 and extended traversal policies and crossing queries in #11.)*
+  - Immutable heterogeneous Timelines with typed Channel identities, explicit Scheduled Segments, independently sampled Channels and reusable Evaluation Buffers. See [the Timeline scrubbing example](examples/timeline_scrubbing.cpp).
+  - *(Future slices add nested composition, Blend Policies & Markers in #9 and extended traversal policies and crossing queries in #11.)*
 - **`twink::twink`** (`<twink/twink.hpp>`):
   - Standalone `Player<TypedDefinition<T>>` and `Player<HeterogeneousDefinition>` instances share immutable definitions and own their playheads and signed rates. Lifecycle operations collect Events in caller-provided storage. Capacity failures report the required count and preserve the current state and sample.
   - *(Future slices add Bindings, Managers, and Callbacks in #12–#13.)*
@@ -50,6 +51,17 @@ int main() {
 ```
 
 See [examples/pure_evaluation.cpp](examples/pure_evaluation.cpp) for a complete runnable example using `ContractDefinitionBuilder` and reusable `EvaluationBuffer`.
+
+### Timeline authoring and scrubbing
+
+`TimelineBuilder::add(id, offset, definition, post)` places any typed Animation Definition (including a Tween, Keyframe Track or procedural definition) at a nonnegative canonical `Time` offset. The builder owns its definitions, and each `build()` prepares an immutable snapshot with a fresh output layout. Use `ChannelId::named(std::string)` or `ChannelId::compact(uint64_t)` for caller-defined identities; these namespaces are distinct. The first definition or `declare_channel<T>(id)` establishes a Channel's type; subsequent placements must match. A declared Channel without children always contributes nothing.
+
+- Inspect `channels()`, `children()` (in authored order, with Channel index, offset, duration and post policy), `child_definition<T>(index)`, `duration()` and `authored_duration()`. An explicit duration may extend the latest child end but never truncate it.
+- Preparation rejects overlapping potential writers on the same Channel without invoking samplers. Nonzero segments can touch; the later one wins the shared timestamp. An instantaneous child can follow an ending segment, but cannot share an activation or be inside another active segment without an explicit ordering/blend policy (reserved for #9).
+- Before the first activation a Channel is absent. The latest activated child owns the Contribution through its inclusive end. In a subsequent gap it samples its terminal timestamp by default; use `SegmentExtrapolation::NoContribution` to make it absent after the end. A later activation supersedes earlier holds even if its sample is absent, and an absent terminal sample produces no hold. These rules also apply outside the Timeline's declared duration. Child errors propagate; there is no fallback to an older writer.
+- Resolve a typed handle once with `timeline.channel<T>(id)`; `sample_channel(handle, time)` evaluates only that Channel. For all Channels, prepare `EvaluationBuffer::create(timeline.output_layout())` once and pass it to `timeline.evaluate(time, buffer)`. Inspect `buffer.read(handle)` for present, absent or error. A sample reference is valid only until the next bulk evaluation attempt, clear, move or destruction of the buffer. Every rejected evaluation invalidates the entire buffer, including partially evaluated slots. Copies of a Timeline share compatible handles; independently prepared Timelines do not.
+- Sampling performs no library heap allocation for ordinary values and policies, and no per-sample sorting or schedule validation. Const sampling is concurrent with independent buffers and thread-safe, deterministic, nonthrowing caller values/policies. Preparation may allocate; allocations performed by user-defined values or samplers remain the caller's responsibility. Borrowed data must outlive every retained definition.
+- `timeline.definition()` exposes the shared heterogeneous evaluator for existing `Player<HeterogeneousDefinition>` consumers. Timeline authoring and evaluation itself require only `twink::evaluation`.
 
 ### Procedural sampling
 

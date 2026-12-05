@@ -45,11 +45,12 @@ twink_apply_strict_settings(twink_math)
 
 # Component 2: twink::evaluation
 # Pure Animation Definitions, non-RTTI erasure seam, OutputLayout/EvaluationBuffer,
-# Tweens, keyframes, procedural definitions, and once playback time mapping.
+# Tweens, keyframes, procedural definitions, Timelines, and once playback time mapping.
 add_library(twink_evaluation
     src/evaluation/evaluation.cpp
     src/evaluation/playback_time.cpp
     src/evaluation/procedural.cpp
+    src/evaluation/timeline.cpp
 )
 add_library(twink::evaluation ALIAS twink_evaluation)
 set_target_properties(twink_evaluation PROPERTIES EXPORT_NAME evaluation)
@@ -93,6 +94,17 @@ if(TWINK_BUILD_TESTS)
     twink_apply_warnings(twink_evaluation_tests)
     twink_apply_strict_settings(twink_evaluation_tests)
     add_test(NAME twink_evaluation_tests COMMAND twink_evaluation_tests)
+
+    add_executable(twink_timeline_tests tests/timeline_tests.cpp)
+    target_link_libraries(twink_timeline_tests PRIVATE twink::evaluation)
+    if(NOT EMSCRIPTEN)
+        find_package(Threads REQUIRED)
+        target_link_libraries(twink_timeline_tests PRIVATE Threads::Threads)
+        target_compile_definitions(twink_timeline_tests PRIVATE TWINK_TEST_CONCURRENT_SAMPLING=1)
+    endif()
+    twink_apply_warnings(twink_timeline_tests)
+    twink_apply_strict_settings(twink_timeline_tests)
+    add_test(NAME twink_timeline_tests COMMAND twink_timeline_tests)
 
     add_executable(twink_procedural_tests tests/procedural_tests.cpp)
     target_link_libraries(twink_procedural_tests PRIVATE twink::evaluation)
@@ -180,6 +192,11 @@ if(TWINK_BUILD_EXAMPLES)
     twink_apply_warnings(twink_curve_path_example)
     twink_apply_strict_settings(twink_curve_path_example)
 
+    add_executable(twink_timeline_scrubbing_example examples/timeline_scrubbing.cpp)
+    target_link_libraries(twink_timeline_scrubbing_example PRIVATE twink::evaluation)
+    twink_apply_warnings(twink_timeline_scrubbing_example)
+    twink_apply_strict_settings(twink_timeline_scrubbing_example)
+
     add_executable(twink_target_tracking_example examples/target_tracking.cpp)
     target_link_libraries(twink_target_tracking_example PRIVATE twink::math)
     twink_apply_warnings(twink_target_tracking_example)
@@ -195,6 +212,7 @@ twink_record_strict_report(
     twink_reactive_tests
     twink_evaluation_tests
     twink_procedural_tests
+    twink_timeline_tests
     twink_value_tween_tests
     twink_keyframe_tests
     twink_curve_tests
@@ -207,6 +225,7 @@ twink_record_strict_report(
     twink_keyframe_scrubbing_example
     twink_curve_path_example
     twink_target_tracking_example
+    twink_timeline_scrubbing_example
 )
 
 if(TWINK_INSTALL)

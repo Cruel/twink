@@ -139,6 +139,37 @@ private:
     std::shared_ptr<const detail::TypedDefinitionConcept<T>> model_;
 };
 
+namespace detail {
+
+template <typename T>
+class TypedChannelAdapter final : public ErasedChannelConcept {
+    static_assert(std::is_same_v<T, std::decay_t<T>>, "Channel types must be unqualified value types.");
+public:
+    explicit TypedChannelAdapter(TypedDefinition<T> def) noexcept : def_(std::move(def)) {}
+
+    Duration duration() const noexcept override { return def_.duration(); }
+    const TypeOps& type_ops() const noexcept override { return type_ops_of<T>(); }
+
+    Result<bool> sample_into(Time local_time, void* uninitialized_slot) const noexcept override {
+        auto sample = def_.sample(local_time);
+        if (sample.is_error()) {
+            return Result<bool>::err(sample.error());
+        }
+        if (sample.is_absent()) {
+            return Result<bool>::ok(false);
+        }
+        ::new (uninitialized_slot) T(std::move(sample.value()));
+        return Result<bool>::ok(true);
+    }
+
+    const TypedDefinition<T>& definition() const noexcept { return def_; }
+
+private:
+    TypedDefinition<T> def_;
+};
+
+} // namespace detail
+
 // Opaque layout identity distinguishing independently prepared OutputLayouts.
 // Copies of a prepared OutputLayout share the same LayoutId; independently
 // prepared layouts always receive distinct LayoutIds.
@@ -154,6 +185,7 @@ public:
 private:
     friend class OutputLayout;
     friend class ContractDefinitionBuilder;
+    friend class TimelineBuilder;
 
     static LayoutId next() noexcept;
     explicit constexpr LayoutId(std::uint64_t value) noexcept : value_(value) {}
@@ -216,6 +248,19 @@ public:
     const ChannelSlotInfo* slot_info(std::size_t index) const noexcept;
 
     template <typename T>
+    Result<ChannelHandle<T>> handle(std::size_t index) const noexcept {
+        static_assert(std::is_same_v<T, std::decay_t<T>>, "Channel types must be unqualified value types.");
+        const auto* slot = slot_info(index);
+        if (!slot) {
+            return Result<ChannelHandle<T>>::err(ErrorCode::InvalidHandle, "Channel index out of range.");
+        }
+        if (slot->ops->type_id != TypeId::of<T>()) {
+            return Result<ChannelHandle<T>>::err(ErrorCode::TypeMismatch, "Channel type does not match slot type.");
+        }
+        return Result<ChannelHandle<T>>::ok(ChannelHandle<T>(id(), index));
+    }
+
+    template <typename T>
     Result<void> validate_handle(ChannelHandle<T> handle) const noexcept {
         if (!valid() || !handle.valid()) {
             return Result<void>::err(ErrorCode::InvalidHandle, "Channel handle or layout is invalid.");
@@ -236,6 +281,7 @@ public:
 
 private:
     friend class ContractDefinitionBuilder;
+    friend class TimelineBuilder;
 
     static Result<OutputLayout> build(LayoutId id, const std::vector<const TypeOps*>& channel_ops);
 
@@ -274,6 +320,8 @@ public:
     // Destroys all currently present slot values and invalidates the sample state.
     void clear() noexcept;
 
+    // References remain valid only until the next evaluation attempt, clear,
+    // move or destruction of this buffer. Never retain a reference across those operations.
     template <typename T>
     SampleRef<T> read(ChannelHandle<T> handle) const noexcept {
         const auto handle_ok = layout_.validate_handle(handle);
@@ -359,6 +407,7 @@ public:
 
 private:
     friend class ContractDefinitionBuilder;
+    friend class TimelineBuilder;
 
     struct Data {
         Duration duration = Duration::zero();
@@ -418,30 +467,7 @@ public:
             return Result<ChannelHandle<T>>::err(ErrorCode::InvalidDefinition,
                                                  "Cannot add an empty TypedDefinition channel.");
         }
-        class TypedChannelAdapter final : public detail::ErasedChannelConcept {
-        public:
-            explicit TypedChannelAdapter(TypedDefinition<T> def) noexcept : def_(std::move(def)) {}
-
-            Duration duration() const noexcept override { return def_.duration(); }
-            const TypeOps& type_ops() const noexcept override { return type_ops_of<T>(); }
-
-            Result<bool> sample_into(Time local_time, void* uninitialized_slot) const noexcept override {
-                auto sample = def_.sample(local_time);
-                if (sample.is_error()) {
-                    return Result<bool>::err(sample.error());
-                }
-                if (sample.is_absent()) {
-                    return Result<bool>::ok(false);
-                }
-                ::new (uninitialized_slot) T(std::move(sample.value()));
-                return Result<bool>::ok(true);
-            }
-
-        private:
-            TypedDefinition<T> def_;
-        };
-
-        auto* raw = new (std::nothrow) TypedChannelAdapter(std::move(definition));
+        auto* raw = new (std::nothrow) detail::TypedChannelAdapter<T>(std::move(definition));
         if (raw == nullptr) {
             return Result<ChannelHandle<T>>::err(ErrorCode::AllocationFailed,
                                                  "Failed to allocate erased channel adapter.");

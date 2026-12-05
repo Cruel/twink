@@ -40,6 +40,25 @@ int main() {
         return 1;
     }
 
+    const auto id = twink::ChannelId::compact(123);
+    twink::TimelineBuilder timeline_builder;
+    if (!timeline_builder.add(id, twink::Time::from_nanoseconds(100), tween.value())) {
+        return 1;
+    }
+    auto timeline = timeline_builder.build();
+    if (!timeline) {
+        return 1;
+    }
+    auto handle = timeline.value().channel<double>(id);
+    auto buffer = twink::EvaluationBuffer::create(timeline.value().output_layout());
+    if (!handle || !buffer || !timeline.value().evaluate(twink::Time::zero(), buffer.value()) ||
+        !buffer.value().read(handle.value()).is_absent() ||
+        !timeline.value().evaluate(twink::Time::from_nanoseconds(500000100), buffer.value()) ||
+        !buffer.value().read(handle.value()).is_present() ||
+        buffer.value().read(handle.value()).value() != 5.0) {
+        return 1;
+    }
+
     std::cout << "standalone_evaluation_consumer passed\n";
     return 0;
 }

@@ -131,7 +131,8 @@ private:
 };
 
 // Non-owning view into a typed slot of an EvaluationBuffer.
-// References are invalidated by any subsequent bulk evaluation, clear, or buffer destruction.
+// References are invalidated by any subsequent bulk evaluation attempt, clear,
+// move or destruction of the buffer.
 template <typename T>
 class SampleRef {
 public:
