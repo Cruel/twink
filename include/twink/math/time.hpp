@@ -24,6 +24,16 @@ Result<std::int64_t> checked_scale_int_to_i64(bool negative,
                                               std::uint64_t num,
                                               std::uint64_t den) noexcept;
 
+// Exact quotient and remainder of elapsed * segments / duration. Caller
+// supplies 0 <= elapsed < duration and a positive segment count.
+struct UniformSegmentPosition {
+    std::uint64_t index;
+    std::uint64_t remainder;
+};
+UniformSegmentPosition uniform_segment_position(std::uint64_t elapsed,
+                                                std::uint64_t segments,
+                                                std::uint64_t duration) noexcept;
+
 // Converts a floating-point duration count scaled by (num / den) toward zero
 // into int64_t, rejecting non-finite and out-of-range values before cast.
 Result<std::int64_t> checked_scale_float_to_i64(long double count,

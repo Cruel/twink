@@ -447,6 +447,26 @@ void test_prepared_scalar_and_array_sampling_does_not_allocate() {
             "prepared scalar and array samples allocate no ordinary heap storage");
 }
 
+void test_prepared_curves_and_paths_do_not_allocate() {
+    using Vec = std::array<double, 2>;
+    KeyframeTrackBuilder<Vec> builder;
+    builder.keys() = {{ns(0), {0.0, 0.0}, KeyframeSegment::CubicHermite},
+                      {ns(8), {4.0, 8.0}, KeyframeSegment::CubicHermite},
+                      {ns(16), {0.0, 0.0}}};
+    const auto track = builder.build();
+    const auto path = WaypointPath<Vec>::create({{0.0, 0.0}, {4.0, 8.0}, {0.0, 0.0}},
+        Duration::from_nanoseconds(16).value(), WaypointInterpolation::CatmullRom);
+    require(track.has_value() && path.has_value(), "prepared cubic definitions build");
+    const auto before = allocations.load(std::memory_order_relaxed);
+    for (int i = 0; i < 1000; ++i) {
+        const auto time = ns((i * 13) % 17);
+        require(track.value().sample(time).is_present() && path.value().sample(time).is_present(),
+                "out-of-order curve and path queries succeed");
+    }
+    require(allocations.load(std::memory_order_relaxed) == before,
+            "prepared curve and path sampling allocates no ordinary heap storage");
+}
+
 #if defined(TWINK_TEST_CONCURRENT_SAMPLING)
 void test_shared_track_supports_concurrent_sampling() {
     KeyframeTrackBuilder<double> builder;
@@ -493,6 +513,7 @@ int main() {
     test_custom_values_are_validated_independent_of_segments();
     test_shared_definition_preserves_authored_duration();
     test_prepared_scalar_and_array_sampling_does_not_allocate();
+    test_prepared_curves_and_paths_do_not_allocate();
 #if defined(TWINK_TEST_CONCURRENT_SAMPLING)
     test_shared_track_supports_concurrent_sampling();
 #endif

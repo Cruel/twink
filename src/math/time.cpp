@@ -51,7 +51,8 @@ Uint128 sub_u128_u64(Uint128 value, std::uint64_t subtrahend) noexcept {
     return Uint128{value.hi - borrow, value.lo - subtrahend};
 }
 
-Result<std::uint64_t> div_u128_by_u64(Uint128 dividend, std::uint64_t divisor) noexcept {
+Result<std::uint64_t> div_u128_by_u64(Uint128 dividend, std::uint64_t divisor,
+                                      std::uint64_t* remainder_out = nullptr) noexcept {
     if (divisor == 0) {
         return Result<std::uint64_t>::err(ErrorCode::InvalidArgument, "Division by zero.");
     }
@@ -70,6 +71,7 @@ Result<std::uint64_t> div_u128_by_u64(Uint128 dividend, std::uint64_t divisor) n
             quotient |= (std::uint64_t{1} << bit_index);
         }
     }
+    if (remainder_out) *remainder_out = remainder;
     return Result<std::uint64_t>::ok(quotient);
 }
 
@@ -167,6 +169,19 @@ Result<std::int64_t> checked_add_i64_signed_u64(std::int64_t base, SignedMagnitu
 } // namespace
 
 namespace detail {
+
+UniformSegmentPosition uniform_segment_position(std::uint64_t elapsed,
+                                                std::uint64_t segments,
+                                                std::uint64_t duration) noexcept {
+    const auto product = mul_u64(elapsed, segments);
+    if (product.hi == 0) {
+        return {product.lo / duration, product.lo % duration};
+    }
+    std::uint64_t remainder = 0;
+    // elapsed < duration implies the quotient is strictly less than segments.
+    const auto quotient = div_u128_by_u64(product, duration, &remainder);
+    return {quotient.value(), remainder};
+}
 
 Result<std::int64_t> checked_scale_int_to_i64(bool negative,
                                               std::uint64_t magnitude,

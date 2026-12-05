@@ -21,7 +21,7 @@ Dependencies flow strictly downward: `twink::twink` → `twink::evaluation` → 
   - Self-contained `ValueTween<T, Policy>` for interruptible, explicit-delta transitions with allocation-free scalar operations.
   - Shared Animation Definition contract and non-RTTI type-erasure seam: `TypeId` (exact within a single linked-program boundary; cross-module shared visibility is required for independently loaded dynamic modules), `TypeOps`, `Sample<T>` / `SampleRef<T>` (distinct present value vs. successful absence vs. structured error), `TypedDefinition<T>`, `OutputLayout` / `LayoutId` / `ChannelHandle<T>`, reusable aligned `EvaluationBuffer` (nontrivial over-aligned custom types, stale-presence clearing, all-or-nothing error invalidation), `HeterogeneousDefinition`, and the minimal `ContractDefinitionBuilder` fixture.
   - Procedural Animation Definitions from analytical sine oscillation (`make_sine`) or custom time samplers (`make_procedural<T>`), both returning the shared `TypedDefinition`.
-  - Typed, inspectable Keyframe Tracks with arbitrary-time sampling and independent pre/post extrapolation. See [the keyframe scrubbing example](examples/keyframe_scrubbing.cpp).
+  - Typed, inspectable Keyframe Tracks with linear, step and cubic Hermite segments, arbitrary-time sampling and independent pre/post extrapolation. See [the keyframe scrubbing example](examples/keyframe_scrubbing.cpp).
   - Pure `twink::evaluation::map_once` maps a scaled transport coordinate and explicit directions to local time, playback phase, and raw progress.
   - *(Future slices add Timelines & Markers in #8–#9 and extended traversal policies and crossing queries in #11.)*
 - **`twink::twink`** (`<twink/twink.hpp>`):
@@ -84,6 +84,40 @@ int main() {
 - `update(delta)` accepts a canonical `Duration`, a nonnegative `Time`, or a chrono duration. Chrono input rounds toward zero to signed 64-bit nanoseconds. Negative and nonfinite deltas, conversion or elapsed-time overflow, and sampling errors leave state unchanged. A representable update at or past the endpoint completes at the exact destination.
 - A nonzero transition starts active at progress `0`. Progress reports the raw elapsed fraction in `[0, 1]` even when easing overshoots. A zero-duration transition immediately completes at the destination with progress `1`. `cancel()` holds the current value and progress with cancelled status. `restart()` reuses the retained definition, including after cancellation or completion. `snap(value)` returns `Result<void>`. On success it sets the exact value, clears the definition, and returns to idle with progress `1`. A failed Snap leaves the controller and its retained transition intact. Restart fails while idle.
 - The controller owns its current value and retained definition by value. The definition stores the interpolation policy and easing by value. A custom easing is a nonthrowing function pointer. Consumer code keeps any referenced policy data and function code valid for the lifetime of the definitions that use them. Value and policy operations must be nonthrowing, and pure sampling requires deterministic policies.
+
+### Cubic curves and waypoint paths
+
+Use `KeyframeSegment::CubicHermite` on a key to select cubic interpolation to the next key. The key's `outgoing` tangent and the next key's `incoming` tangent are independently authored. For example:
+
+```cpp
+twink::KeyframeTrackBuilder<double> builder;
+builder.keys() = {
+    {twink::Time::zero(), 2.0, twink::KeyframeSegment::CubicHermite},
+    {twink::Time::from_nanoseconds(2000000000), 10.0}
+};
+builder.keys()[0].outgoing = {twink::TangentMode::Explicit, 6.0};
+builder.keys()[1].incoming = {twink::TangentMode::Explicit, -2.0};
+auto curve = builder.build(); // check the Result before accessing value()
+```
+
+An explicit tangent is a derivative in **value units per second**, not per normalized segment. Preparation multiplies it by the segment duration in seconds; `HermiteSegment<T>::outgoing()` and `incoming()` expose the resulting normalized derivatives as arrays of double coordinates. `track.keys()` retains the original authored metadata, and `track.prepared_segment(left_key_index)` returns the immutable prepared Hermite segment (or null for noncubic or missing edges). Math-only users can construct a `HermiteSegment<T>` directly using normalized derivatives; `sample(u)` evaluates it without needing an Animation Definition.
+
+| Tangent mode | Derivative |
+| --- | --- |
+| `Explicit` | Authored value-per-second derivative; requires a finite value |
+| `Flat` | Zero |
+| `Automatic` (default) | Centered secant across immediate previous and next authored keys, accounting for nonuniform timestamps; one-sided secant at an endpoint |
+| `Monotonic` | Weighted harmonic mean of adjacent secants (PCHIP interior rule); zero at a plateau or direction reversal; one-sided secant at an endpoint |
+
+Automatic and monotonic modes use neighboring key values even when neighboring outgoing segments are linear or step. Tangent metadata is retained on all keys but only used on the relevant cubic edge. Only explicit tangents carry a value. If either side requests monotonicity, the prepared segment constrains **both** sides: componentwise, both derivatives must be zero on a flat edge or agree with the edge's direction and be no greater than three times the edge secant in magnitude. Conflicting mixed modes are rejected rather than silently altering an explicitly authored derivative. The guarantee is for each component of the underlying value curve on normalized progress [0, 1].
+
+Easing remaps raw segment progress before interpolation, without clamping the eased result. A monotonic cubic can therefore overshoot or reverse direction under overshooting or nonmonotonic easing. Exact authored key times return the authored value (subject to the existing Step continuity rule). Linear extrapolation still extends the first or last value pair with raw progress and the linear interpolation policy; it does not extend the Hermite polynomial. Prepared derivatives or samples that cannot be represented return a structured error.
+
+Float, double and fixed-size arrays of supported coordinates work by default. Custom types explicitly specialize `CurveTraits<T>` with `supported`, `components`, `get(const T&, std::size_t)` returning a double coordinate and `set(T&, std::size_t, double)` returning whether the coordinate is representable. This opts into componentwise vector-space cubic operations, not arbitrary quaternion, angle or discrete semantics. A cubic sample copies the source value and writes every coordinate, so the coordinate representation must describe the complete interpolated value. Custom operations must be deterministic and nonthrowing. A custom linear policy or `LinearTraits` is a separate opt-in: the track's continuous Policy is used only on linear edges and linear extrapolation, while cubic edges use CurveTraits; the discrete policy cannot be combined with cubic edges.
+
+`WaypointPath<T, Policy>::create(points, duration, mode, policy)` constructs a reusable, immutable typed Animation Definition. `WaypointInterpolation::Linear` (default) and `CatmullRom` distribute normalized time equally among adjacent points, **not** by distance or arc length. Catmull–Rom is uniform, duplicates the endpoint controls and shares the Hermite evaluator. Two points always use the linear policy; one point is constant (even with zero duration); empty paths and multi-point zero-duration paths are rejected. Sampling holds exact endpoints outside the interval and returns exact authored values at representable waypoint times. The duration need not be divisible by the number of segments. For explicitly nonuniform waypoint timing use a Keyframe Track instead. Paths expose `points()`, `mode()` and `prepared_segment(i)`.
+
+Run `twink_curve_path_example` (see [examples/curve_path.cpp](examples/curve_path.cpp)) to compare arbitrary-time waypoint evaluation with an authored move-hold-move Keyframe Track, which replaces the former specialized PopOut path.
 
 ### Authored value validation
 

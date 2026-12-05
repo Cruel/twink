@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <twink/evaluation/sample.hpp>
+#include <twink/math/curve.hpp>
 #include <twink/math/easing.hpp>
 #include <twink/math/error.hpp>
 #include <twink/math/interpolation.hpp>
@@ -24,6 +25,7 @@ namespace twink {
 enum class KeyframeSegment {
     Linear,
     Step,
+    CubicHermite,
 };
 
 enum class KeyframeExtrapolation {
@@ -38,10 +40,12 @@ template <typename T>
 struct Keyframe {
     Time time;
     T value;
-    // Outgoing segment to the next key. Easing remaps Linear progress and is
+    // Outgoing segment to the next key. Easing remaps continuous progress and is
     // retained as authored metadata on Step and final keys.
     KeyframeSegment segment = KeyframeSegment::Linear;
     Easing easing{};
+    Tangent<T> incoming{};
+    Tangent<T> outgoing{};
 };
 
 template <typename T, typename Policy = LinearInterpolation>
@@ -65,6 +69,11 @@ public:
     Duration duration() const noexcept { return data_->duration; }
     // The inspected keys share the prepared track's lifetime.
     const std::vector<Keyframe<T>>& keys() const noexcept { return data_->keys; }
+    // Indexed by the left authored key. Null for noncubic or nonexistent edges.
+    const HermiteSegment<T>* prepared_segment(std::size_t left_index) const noexcept {
+        if (left_index >= data_->curves.size() || !data_->curves[left_index]) return nullptr;
+        return &*data_->curves[left_index];
+    }
     DiscreteMode discrete_mode() const noexcept { return data_->discrete_mode; }
     KeyframeExtrapolation pre_extrapolation() const noexcept { return data_->pre; }
     KeyframeExtrapolation post_extrapolation() const noexcept { return data_->post; }
@@ -109,6 +118,10 @@ private:
         const double eased = left.easing.evaluate(progress);
         if (!std::isfinite(eased)) {
             return Sample<T>::failure(ErrorCode::NonFiniteValue, "Keyframe easing produced non-finite progress.");
+        }
+        if (left.segment == KeyframeSegment::CubicHermite) {
+            auto value = prepared_segment(static_cast<std::size_t>(right - keys().begin() - 1))->sample(eased);
+            return value ? Sample<T>::present(std::move(value).value()) : Sample<T>::failure(value.error());
         }
         return interpolate(left, *right, eased);
     }
@@ -164,6 +177,7 @@ private:
         KeyframeExtrapolation pre;
         KeyframeExtrapolation post;
         std::int64_t span;
+        std::vector<std::optional<HermiteSegment<T>>> curves;
     };
 
     explicit KeyframeTrack(std::shared_ptr<const Data> data) noexcept : data_(std::move(data)) {}
@@ -217,12 +231,24 @@ public:
                                          "Key times must be nonnegative and strictly increasing.");
             }
             if (!key.easing.valid() ||
-                (key.segment != KeyframeSegment::Linear && key.segment != KeyframeSegment::Step)) {
+                (key.segment != KeyframeSegment::Linear && key.segment != KeyframeSegment::Step &&
+                 key.segment != KeyframeSegment::CubicHermite)) {
                 return Result<Track>::err(ErrorCode::InvalidArgument, "Invalid outgoing key segment or easing.");
             }
             const auto valid_value = detail::validate_policy_value(policy_, key.value);
             if (!valid_value) {
                 return Result<Track>::err(valid_value.error());
+            }
+            if (!detail::valid_curve_value(key.value)) {
+                return Result<Track>::err(ErrorCode::NonFiniteValue, "Curve coordinates must be finite.");
+            }
+            for (const auto* tangent : {&key.incoming, &key.outgoing}) {
+                const auto valid = detail::validate_tangent(*tangent);
+                if (!valid) return Result<Track>::err(valid.error());
+            }
+            if (index + 1 < keys_.size() && key.segment == KeyframeSegment::CubicHermite &&
+                (!CurveTraits<T>::supported || std::is_same_v<Policy, DiscreteInterpolation>)) {
+                return Result<Track>::err(ErrorCode::UnsupportedPolicy, "Cubic segment requires a curve-capable value and nondiscrete policy.");
             }
             if (index != 0 && uses_linear_pair(index)) {
                 const auto valid = validate_linear_pair(keys_[index - 1], key);
@@ -241,11 +267,33 @@ public:
             span > Time::max().nanoseconds() / 2) {
             return Result<Track>::err(ErrorCode::TimeOverflow, "Ping-pong period exceeds canonical time range.");
         }
+        std::vector<std::optional<HermiteSegment<T>>> curves;
+        for (std::size_t i = 0; i + 1 < keys_.size(); ++i) {
+            if (keys_[i].segment != KeyframeSegment::CubicHermite) continue;
+            if (curves.empty()) curves.resize(keys_.size() - 1);
+            const auto curve = prepare_curve(i);
+            if (!curve) return Result<Track>::err(curve.error());
+            curves[i].emplace(curve.value());
+        }
         return Result<Track>::ok(Track(std::make_shared<const typename Track::Data>(
-            typename Track::Data{keys_, duration, policy_, discrete_mode_, pre_, post_, span})));
+            typename Track::Data{keys_, duration, policy_, discrete_mode_, pre_, post_, span, std::move(curves)})));
     }
 
 private:
+    long double seconds_between(std::size_t left, std::size_t right) const noexcept {
+        return static_cast<long double>(keys_[right].time.nanoseconds() - keys_[left].time.nanoseconds()) / 1e9L;
+    }
+
+    Result<HermiteSegment<T>> prepare_curve(std::size_t left) const {
+        const auto right = left + 1;
+        const detail::CurveNeighbor<T> previous = left == 0 ? detail::CurveNeighbor<T>{} :
+            detail::CurveNeighbor<T>{&keys_[left - 1].value, seconds_between(left - 1, left)};
+        const detail::CurveNeighbor<T> next = right + 1 == keys_.size() ? detail::CurveNeighbor<T>{} :
+            detail::CurveNeighbor<T>{&keys_[right + 1].value, seconds_between(right, right + 1)};
+        return detail::prepare_hermite(keys_[left].value, keys_[right].value,
+            keys_[left].outgoing, keys_[right].incoming, seconds_between(left, right), previous, next);
+    }
+
     bool uses_linear_pair(std::size_t right) const noexcept {
         return keys_[right - 1].segment == KeyframeSegment::Linear ||
             (right == 1 && pre_ == KeyframeExtrapolation::Linear) ||

@@ -49,6 +49,10 @@ int main() {
 
     require_near(twink::ease(EasingPreset::CubicOut, 0.5), 0.875, 1e-15, "CubicOut(0.5) == 0.875");
 
+    const auto curve = twink::HermiteSegment<double>::create(2.0, 10.0, {12.0}, {-4.0});
+    require(curve.has_value(), "math-only cubic segment builds");
+    require_near(curve.value().sample(0.25).value(), 5.125, 1e-14, "math-only cubic sampling");
+
     std::cout << "twink_math_consumer passed\n";
     return 0;
 }

@@ -106,6 +106,12 @@ if(TWINK_BUILD_TESTS)
     twink_apply_strict_settings(twink_value_tween_tests)
     add_test(NAME twink_value_tween_tests COMMAND twink_value_tween_tests)
 
+    add_executable(twink_curve_tests tests/curve_tests.cpp)
+    target_link_libraries(twink_curve_tests PRIVATE twink::evaluation)
+    twink_apply_warnings(twink_curve_tests)
+    twink_apply_strict_settings(twink_curve_tests)
+    add_test(NAME twink_curve_tests COMMAND twink_curve_tests)
+
     add_executable(twink_keyframe_tests tests/keyframe_tests.cpp)
     target_link_libraries(twink_keyframe_tests PRIVATE twink::evaluation)
     if(NOT EMSCRIPTEN)
@@ -169,6 +175,11 @@ if(TWINK_BUILD_EXAMPLES)
     twink_apply_warnings(twink_keyframe_scrubbing_example)
     twink_apply_strict_settings(twink_keyframe_scrubbing_example)
 
+    add_executable(twink_curve_path_example examples/curve_path.cpp)
+    target_link_libraries(twink_curve_path_example PRIVATE twink::evaluation)
+    twink_apply_warnings(twink_curve_path_example)
+    twink_apply_strict_settings(twink_curve_path_example)
+
     add_executable(twink_target_tracking_example examples/target_tracking.cpp)
     target_link_libraries(twink_target_tracking_example PRIVATE twink::math)
     twink_apply_warnings(twink_target_tracking_example)
@@ -186,6 +197,7 @@ twink_record_strict_report(
     twink_procedural_tests
     twink_value_tween_tests
     twink_keyframe_tests
+    twink_curve_tests
     twink_keyframe_lookup_witness
     twink_math_consumer
     twink_evaluation_consumer
@@ -193,6 +205,7 @@ twink_record_strict_report(
     twink_pure_evaluation_example
     twink_procedural_example
     twink_keyframe_scrubbing_example
+    twink_curve_path_example
     twink_target_tracking_example
 )
 

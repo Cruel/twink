@@ -115,6 +115,13 @@ int main() {
                 easing.sample(overshooting_time.value().local_time).value() > 1.0,
             "mapping reports local progress independently of overshooting eased samples");
 
+    const auto path = twink::WaypointPath<double>::create({0.0, 4.0, 0.0}, duration_ns(12),
+        twink::WaypointInterpolation::CatmullRom);
+    require(path.has_value(), "evaluation-only waypoint definition builds");
+    const auto typed_path = twink::TypedDefinition<double>::from(path.value());
+    require(typed_path.has_value(), "waypoint implements shared typed definition");
+    require_near(typed_path.value().sample(ns(3)).value(), 2.25, 1e-14, "evaluation-only path sample");
+
     std::cout << "twink_evaluation_consumer passed\n";
     return 0;
 }
