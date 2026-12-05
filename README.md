@@ -91,4 +91,4 @@ Options:
 
 ## Status
 
-Initial standalone port from NovelTea TweenEngine. Preserved pieces include basic tweens, `from`/`to`/`set`/`mark`, callbacks, delay, repeat, yoyo, pause/resume/kill, multi-value properties, easing equations, and path/waypoint support. The NovelTea clone did not contain a concrete Timeline implementation, so `timeline.hpp` is a placeholder for a future port.
+The current implementation provides basic tweens, `from`/`to`/`set`/`mark`, callbacks, delay, repeat, yoyo, pause/resume/kill, multi-value properties, easing equations, and path/waypoint support. Timeline composition is not implemented yet. The planned general-purpose animation API is specified in [issue #1](https://github.com/Cruel/twink/issues/1).

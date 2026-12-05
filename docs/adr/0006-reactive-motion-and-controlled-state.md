@@ -1,0 +1,7 @@
+# Reactive motion primitives are distinct and externally constrainable
+
+First-order exponential Damped Values, second-order velocity-aware SmoothDamp and configurable Springs are separate history-dependent responses, not variants of seekable animation or of one another. All are independently usable through twink::math. Support scalar and fixed-size numeric array state with no ordinary library heap allocation, all three damping regimes for Springs, equivalent physical parameterizations, and optional speed limiting for SmoothDamp with documented semantics; prefer stable analytical math where applicable.
+
+Expose state observation and validated replacement rather than mutable internal references, so consumers can impose their own constraints while retaining solver invariants. Settling can snap to the exact target; no application-specific constraints or noise generator belong in the library.
+
+For speed-limited SmoothDamp, cap the proposed displacement norm to speed times elapsed time and cap stored velocity norm; do not component-clamp arrays. Settling respects that displacement budget, and when accepted sets exact target and zero velocity. The cap and settling are discrete policies, not a continuous exact solution. Partition invariance applies to uncapped, unsettled analytic response with equivalent inputs within numeric tolerance; arbitrary supplied velocity can cause target crossing even in critical or overdamped regimes.
