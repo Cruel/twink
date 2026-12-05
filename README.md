@@ -18,7 +18,8 @@ Dependencies flow strictly downward: `twink::twink` → `twink::evaluation` → 
 - **`twink::evaluation`** (`<twink/evaluation.hpp>`):
   - Pure, allocation-free two-endpoint `Tween<T, Policy>` (arbitrary-time sampling; nonzero duration holds endpoints outside `[0, duration]`; zero duration returns source before `0` and destination at/after `0`; no clock, callbacks, manager, or target writes).
   - Shared Animation Definition contract and non-RTTI type-erasure seam: `TypeId` (exact within a single linked-program boundary; cross-module shared visibility is required for independently loaded dynamic modules), `TypeOps`, `Sample<T>` / `SampleRef<T>` (distinct present value vs. successful absence vs. structured error), `TypedDefinition<T>`, `OutputLayout` / `LayoutId` / `ChannelHandle<T>`, reusable aligned `EvaluationBuffer` (nontrivial over-aligned custom types, stale-presence clearing, all-or-nothing error invalidation), `HeterogeneousDefinition`, and the minimal `ContractDefinitionBuilder` fixture.
-  - *(Future slices add Keyframe Tracks in #3, Value Tweens in #5, Procedural definitions in #7, Timelines & Markers in #8–#9, and pure playback-policy mapping/crossing queries in #10–#11.)*
+  - Procedural Animation Definitions from analytical sine oscillation (`make_sine`) or custom time samplers (`make_procedural<T>`), both returning the shared `TypedDefinition`.
+  - *(Future slices add Keyframe Tracks in #3, Value Tweens in #5, Timelines & Markers in #8–#9, and pure playback-policy mapping/crossing queries in #10–#11.)*
 - **`twink::twink`** (`<twink/twink.hpp>`):
   - Full library target (currently a buildable shell over `twink::evaluation` until Players, Bindings, Callbacks, and Managers land in #10–#13).
 
@@ -44,6 +45,16 @@ int main() {
 ```
 
 See [examples/pure_evaluation.cpp](examples/pure_evaluation.cpp) for a complete runnable example using `ContractDefinitionBuilder` and reusable `EvaluationBuffer`.
+
+### Procedural sampling
+
+`make_sine(baseline, amplitude, period, phase_offset, duration)` takes a positive `Duration` for the period and a signed canonical `Time` for the phase offset. A positive offset advances the sine's phase. The evaluator wraps phase in integer nanoseconds before converting to radians, so timestamps a whole number of periods apart within the domain produce identical samples. The explicit duration sets the domain and the span used for composition.
+
+`make_procedural<T>(duration, sampler)` invokes a const-invocable callable with a `Time` in the inclusive domain `[0, duration]`. Return a value of type `T` or a `Sample<T>` to report value, absence, or error. Outside the domain the definition samples the nearest endpoint by default. Pass `ProceduralExtrapolation::Absent` to either factory for absence outside the domain. A zero-duration definition has a single in-domain time at zero.
+
+The shared definition owns the callable by value. Lvalues are copied and rvalues can transfer move-only state. Keep any resources reached through borrowed references or pointers alive for all copies of the definition. Samplers must be deterministic, side-effect-free, and nonthrowing. Concurrent sampling requires a thread-safe callable and state.
+
+See [examples/procedural.cpp](examples/procedural.cpp) for a runnable example linked only to `twink::evaluation`.
 
 ## Building and Strict Mode (`TWINK_STRICT=ON`)
 

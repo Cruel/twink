@@ -43,10 +43,11 @@ twink_apply_strict_settings(twink_math)
 
 # Component 2: twink::evaluation
 # Pure Animation Definitions, non-RTTI erasure seam, OutputLayout/EvaluationBuffer,
-# pure two-endpoint Tween (and keyframes, procedural, Timelines, Markers, pure
+# pure two-endpoint Tween and procedural definitions (and keyframes, Timelines, Markers, pure
 # time mapping, and Value Tweens in later slices).
 add_library(twink_evaluation
     src/evaluation/evaluation.cpp
+    src/evaluation/procedural.cpp
 )
 add_library(twink::evaluation ALIAS twink_evaluation)
 set_target_properties(twink_evaluation PROPERTIES EXPORT_NAME evaluation)
@@ -85,6 +86,12 @@ if(TWINK_BUILD_TESTS)
     twink_apply_strict_settings(twink_evaluation_tests)
     add_test(NAME twink_evaluation_tests COMMAND twink_evaluation_tests)
 
+    add_executable(twink_procedural_tests tests/procedural_tests.cpp)
+    target_link_libraries(twink_procedural_tests PRIVATE twink::evaluation)
+    twink_apply_warnings(twink_procedural_tests)
+    twink_apply_strict_settings(twink_procedural_tests)
+    add_test(NAME twink_procedural_tests COMMAND twink_procedural_tests)
+
     add_executable(twink_math_consumer tests/consumers/math_consumer.cpp)
     target_link_libraries(twink_math_consumer PRIVATE twink::math)
     twink_apply_warnings(twink_math_consumer)
@@ -109,6 +116,11 @@ if(TWINK_BUILD_EXAMPLES)
     target_link_libraries(twink_pure_evaluation_example PRIVATE twink::twink)
     twink_apply_warnings(twink_pure_evaluation_example)
     twink_apply_strict_settings(twink_pure_evaluation_example)
+
+    add_executable(twink_procedural_example examples/procedural.cpp)
+    target_link_libraries(twink_procedural_example PRIVATE twink::evaluation)
+    twink_apply_warnings(twink_procedural_example)
+    twink_apply_strict_settings(twink_procedural_example)
 endif()
 
 twink_record_strict_report(
@@ -118,10 +130,12 @@ twink_record_strict_report(
     twink
     twink_math_tests
     twink_evaluation_tests
+    twink_procedural_tests
     twink_math_consumer
     twink_evaluation_consumer
     twink_full_consumer
     twink_pure_evaluation_example
+    twink_procedural_example
 )
 
 if(TWINK_INSTALL)
