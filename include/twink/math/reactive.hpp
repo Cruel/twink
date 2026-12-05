@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -14,9 +15,137 @@
 #include <twink/math/error.hpp>
 #include <twink/math/time.hpp>
 
+#if defined(_MSC_VER)
+#define TWINK_DETAIL_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define TWINK_DETAIL_NOINLINE __attribute__((noinline))
+#else
+#define TWINK_DETAIL_NOINLINE
+#endif
+
 namespace twink {
 
 namespace detail {
+
+inline bool is_nearest_rounding(int rounding) noexcept {
+#ifdef FE_TONEAREST
+    return rounding == FE_TONEAREST;
+#else
+    (void)rounding;
+    return false;
+#endif
+}
+
+constexpr bool wide_ld_exponent =
+    std::numeric_limits<long double>::digits > std::numeric_limits<double>::digits &&
+    std::numeric_limits<long double>::min_exponent <= -4096 &&
+    std::numeric_limits<long double>::max_exponent >= 4096;
+
+constexpr bool dekker_fma_supported =
+    wide_ld_exponent &&
+    std::numeric_limits<long double>::radix == 2 &&
+    std::numeric_limits<long double>::is_iec559 &&
+    std::numeric_limits<long double>::digits == 64;
+
+constexpr long double power_of_two_ld(int exponent) noexcept {
+    long double value = 1.0L;
+    for (int i = 0; i < exponent; ++i) {
+        value *= 2.0L;
+    }
+    return value;
+}
+
+inline bool dekker_operand_ordinary(long double x) noexcept {
+    // Do not spell extended-range literals: even an unused branch must parse
+    // on targets where long double is binary64 (notably MSVC).
+    constexpr int bound_exponent = wide_ld_exponent ? 4000 : 0;
+    constexpr long double bound = power_of_two_ld(bound_exponent);
+    const long double magnitude = std::abs(x);
+    return dekker_fma_supported && (magnitude == 0 || (magnitude >= 1.0L / bound && magnitude <= bound));
+}
+
+inline void split_ld(long double x, long double& hi, long double& lo) noexcept {
+    constexpr int half = (std::numeric_limits<long double>::digits + 1) / 2;
+    constexpr long double factor = power_of_two_ld(half) + 1.0L;
+    const long double scaled = factor * x;
+    hi = scaled - (scaled - x);
+    lo = x - hi;
+}
+
+inline void two_prod_ld(long double a, long double b, long double& hi, long double& lo) noexcept {
+    hi = a * b;
+    long double a_hi = 0;
+    long double a_lo = 0;
+    long double b_hi = 0;
+    long double b_lo = 0;
+    split_ld(a, a_hi, a_lo);
+    split_ld(b, b_hi, b_lo);
+    lo = ((a_hi * b_hi - hi) + a_hi * b_lo + a_lo * b_hi) + a_lo * b_lo;
+}
+
+inline void two_sum_ld(long double a, long double b, long double& sum, long double& err) noexcept {
+    sum = a + b;
+    const long double virtual_b = sum - a;
+    err = (a - (sum - virtual_b)) + (b - virtual_b);
+}
+
+// Computes exact round-to-nearest long double fma(a, b, c) using Dekker-Veltkamp
+// splitting and Knuth TwoSum when the final rounding is unambiguously certified.
+// Caller must ensure FE_TONEAREST is active and dekker_fma_supported is true.
+inline bool dekker_fma_exact(long double a, long double b, long double c, long double& out) noexcept {
+    if (!dekker_operand_ordinary(a) || !dekker_operand_ordinary(b) || !dekker_operand_ordinary(c)) {
+        return false;
+    }
+    if (a == 0 || b == 0) {
+        out = a * b + c;
+        return true;
+    }
+    long double p_hi = 0;
+    long double p_lo = 0;
+    two_prod_ld(a, b, p_hi, p_lo);
+    long double s_hi = 0;
+    long double s_lo = 0;
+    two_sum_ld(p_hi, c, s_hi, s_lo);
+    long double r_hi = 0;
+    long double r_lo = 0;
+    two_sum_ld(s_lo, p_lo, r_hi, r_lo);
+    long double t_hi = 0;
+    long double t_lo = 0;
+    two_sum_ld(s_hi, r_hi, t_hi, t_lo);
+    // Exact real identity: a * b + c == t_hi + (t_lo + r_lo).
+    // With rem = fl(t_lo + r_lo), |rem - (t_lo + r_lo)| <= 0.5 * eps * |rem|.
+    // Bracketing rem by +/- 2 * eps * |rem| guarantees monotonic RN containment.
+    const long double rem = t_lo + r_lo;
+    constexpr long double eps = std::numeric_limits<long double>::epsilon();
+    const long double margin = (2.0L * eps) * std::abs(rem);
+    const long double lo = t_hi + (rem - margin);
+    const long double hi = t_hi + (rem + margin);
+    if (lo == hi && lo != 0 && std::isfinite(lo)) {
+        out = lo;
+        return true;
+    }
+    return false;
+}
+
+// The wide fused operation is the reference, including range and cancellation
+// behavior. On 64-bit extended long double in FE_TONEAREST, exact Dekker FMA
+// avoids slow software fmal floating-point environment switches while preserving
+// bit-identical 64-bit results.
+struct WideFma {
+    bool try_dekker = false;
+
+    long double operator()(long double a, long double b, long double c) const noexcept {
+        if constexpr (dekker_fma_supported) {
+            if (try_dekker) {
+                long double exact = 0;
+                if (dekker_fma_exact(a, b, c, exact)) {
+                    return exact;
+                }
+            }
+        }
+        return std::fma(a, b, c);
+    }
+};
 
 template <typename T>
 struct ReactiveTraits {
@@ -120,7 +249,8 @@ struct ReactiveValues : ReactiveTraits<T> {
         return step.length <= step.budget(speed, seconds);
     }
 
-    static Result<T> limit(const T& origin, Wide candidate, long double speed, long double seconds) noexcept {
+    static Result<T> limit(const T& origin, Wide candidate, long double speed, long double seconds,
+                           bool nearest_rounding = false) noexcept {
         for (const auto component : candidate) {
             if (!std::isfinite(component)) {
                 return Result<T>::err(ErrorCode::NonFiniteValue, "Reactive step exceeds the working range.");
@@ -132,11 +262,12 @@ struct ReactiveValues : ReactiveTraits<T> {
         const auto budget = step.budget(speed, seconds);
         if (step.length > budget) {
             const long double fraction = (budget / step.length) * step.divisor;
+            const WideFma fma{nearest_rounding};
             for (std::size_t i = 0; i < Traits::size; ++i) {
                 // Keep all three operands wide. Some libc++ versions route the
                 // mixed-type overload through double fma, losing range/precision.
-                candidate[i] = std::fma(step.direction[i] * fraction, step.scale,
-                                        static_cast<long double>(Traits::at(origin, i)));
+                candidate[i] = fma(step.direction[i] * fraction, step.scale,
+                                   static_cast<long double>(Traits::at(origin, i)));
             }
         }
 
@@ -179,88 +310,6 @@ Result<void> validate_reactive_update(const T& target, Time delta) noexcept {
     return validate_reactive_value(target);
 }
 
-// The wide fused operation is the reference, including range and cancellation
-// behavior. For ordinary uncapped steps, certify the *stored* rounding before
-// accepting cheaper arithmetic. No approximation is used for cap/settling.
-struct WideFma {
-    long double operator()(long double a, long double b, long double c) const noexcept {
-        return std::fma(a, b, c);
-    }
-};
-
-template <typename Scalar>
-struct ReactiveProjectionTrial {
-    // Float state has ample spare precision in double. Double state needs
-    // extra precision in long double; on equal-precision platforms use FMA.
-    using Work = std::conditional_t<std::is_same_v<Scalar, float>, double, long double>;
-    static constexpr bool supported =
-        std::numeric_limits<Work>::digits >= std::numeric_limits<Scalar>::digits + 8 &&
-        std::numeric_limits<long double>::digits > std::numeric_limits<double>::digits;
-
-    static bool ordinary(long double x) noexcept {
-        const auto magnitude = std::abs(x);
-        return magnitude == 0 || (magnitude >= 0x1p-64L && magnitude <= 0x1p64L);
-    }
-
-    long double operator()(long double a, long double b, long double c) noexcept {
-        if (!valid || !ordinary(a) || !ordinary(b) || !ordinary(c)) {
-            valid = false;
-            return 0;
-        }
-        const Work product = static_cast<Work>(a) * static_cast<Work>(b);
-        const Work addend = static_cast<Work>(c);
-        const Work sum = product + addend;
-        // All nonzero operands lie in [2^-64, 2^64]; conversions, products,
-        // sums and error bounds are normal in Work. Allow for directed
-        // rounding, input conversion, the multiply/add and the reference
-        // wide FMA rounding. Nested FMA uses the previous result only as
-        // its addend, so the absolute error bounds add without amplification.
-        error += 16 * std::numeric_limits<Work>::epsilon() *
-            (std::abs(product) + std::abs(addend));
-        return sum;
-    }
-
-    bool certifies(long double candidate) const noexcept {
-        if (!valid || !std::isfinite(candidate)) {
-            return false;
-        }
-        if (error == 0) {
-            // Preserve signed-zero behavior through the reference path.
-            return candidate != 0 && std::abs(candidate) <= std::numeric_limits<Scalar>::max();
-        }
-        // Inflate once more to cover rounding in bound accumulation and
-        // endpoint arithmetic. An interval crossing zero cannot certify
-        // signed zero. Avoid any out-of-range floating-point conversion.
-        // A nonzero error means the trial executed a guarded multiply/add,
-        // and candidate is exactly a widened Work value.
-        const Work center = static_cast<Work>(candidate);
-        const Work radius = 2 * error;
-        const Work low = center - radius;
-        const Work high = center + radius;
-        const Work max = std::numeric_limits<Scalar>::max();
-        return low >= -max && high <= max && (low > 0 || high < 0) &&
-            static_cast<Scalar>(low) == static_cast<Scalar>(high);
-    }
-
-    Work error = 0;
-    bool valid = true;
-};
-
-template <typename Scalar, typename Projection>
-long double reactive_projection(bool ordinary_allowed, Projection project) noexcept {
-    if constexpr (ReactiveProjectionTrial<Scalar>::supported) {
-        if (ordinary_allowed) {
-            ReactiveProjectionTrial<Scalar> trial;
-            const auto candidate = project(trial);
-            if (trial.certifies(candidate)) {
-                return candidate;
-            }
-        }
-    }
-    WideFma reference;
-    return project(reference);
-}
-
 // Both weights are supplied so a tiny weight survives when its complement rounds to 1.
 template <typename Fma>
 long double reactive_blend(long double from, long double to, long double retained,
@@ -273,6 +322,62 @@ long double reactive_blend(long double from, long double to, long double retaine
         return fma(-difference, retained, to);
     }
     return from * retained + to * progress;
+}
+
+template <typename Scalar>
+using ProjectionWork = std::conditional_t<std::is_same_v<Scalar, float>, double, long double>;
+
+template <typename Scalar>
+constexpr bool fast_projection_supported =
+    wide_ld_exponent &&
+    std::numeric_limits<ProjectionWork<Scalar>>::digits >= std::numeric_limits<Scalar>::digits + 8;
+
+template <typename Scalar>
+inline bool projection_coeff_ordinary(long double x) noexcept {
+    const long double magnitude = std::abs(x);
+    if constexpr (std::is_same_v<Scalar, float>) {
+        // Finite float inputs are in [2^-149, 2^128]; products and error bounds
+        // stay normal in binary64 when coefficients are 0 or in [2^-256, 2^256].
+        return magnitude == 0 || (magnitude >= 0x1p-256L && magnitude <= 0x1p256L);
+    } else {
+        // Finite double inputs are in [2^-1074, 2^1024]; products and error
+        // bounds stay normal in 15-bit-exponent long double when coefficients
+        // are 0 or in [2^-2048, 2^2048].
+        constexpr int bound_exponent = wide_ld_exponent ? 2048 : 0;
+        constexpr long double bound = power_of_two_ld(bound_exponent);
+        return wide_ld_exponent && (magnitude == 0 || (magnitude >= 1.0L / bound && magnitude <= bound));
+    }
+}
+
+template <typename Scalar>
+inline bool certify_projection_interval(ProjectionWork<Scalar> candidate,
+                                        ProjectionWork<Scalar> radius,
+                                        Scalar& out) noexcept {
+    using Work = ProjectionWork<Scalar>;
+    if (radius == 0) {
+        // All products and addends were exact zero; candidate preserves exact
+        // IEEE signed zero across all rounding modes.
+        out = static_cast<Scalar>(candidate);
+        return true;
+    }
+    const Work low = candidate - radius;
+    const Work high = candidate + radius;
+    constexpr Work max = std::numeric_limits<Scalar>::max();
+    if (low >= -max && high <= max && (low > 0 || high < 0)) {
+        const Scalar rounded_low = static_cast<Scalar>(low);
+        if (rounded_low == static_cast<Scalar>(high)) {
+            out = rounded_low;
+            return true;
+        }
+    }
+    return false;
+}
+
+TWINK_DETAIL_NOINLINE inline long double fallback_blend(long double from, long double to,
+                                                        long double retained, long double progress,
+                                                        bool nearest_rounding) noexcept {
+    WideFma reference{nearest_rounding};
+    return reactive_blend(from, to, retained, progress, reference);
 }
 
 // Apply three retained factors after including the state magnitude. Splitting
@@ -333,19 +438,82 @@ public:
             return valid;
         }
 
-        const long double exponent = -decay_ * (delta.to_seconds() / static_cast<long double>(seconds_));
-        const long double retained = std::exp(exponent);
-        const long double progress = -std::expm1(exponent);
-        const bool split_decay = retained < std::numeric_limits<long double>::min();
-        const long double quarter = split_decay ? std::exp(exponent * 0.25L) : 1;
+        const int rounding = std::fegetround();
+        const bool nearest_rounding = detail::is_nearest_rounding(rounding);
+        const bool cache_hit = rounding >= 0 && delta == cached_delta_ && rounding == cached_rounding_;
+        DampedStep step{};
+        bool split_decay = false;
+        long double quarter = 1;
+        if (cache_hit) {
+            step = cached_step_;
+        } else {
+            const long double exponent = -decay_ * (delta.to_seconds() / static_cast<long double>(seconds_));
+            step.retained = std::exp(exponent);
+            step.progress = -std::expm1(exponent);
+            split_decay = step.retained < std::numeric_limits<long double>::min();
+            quarter = split_decay ? std::exp(exponent * 0.25L) : 1;
+            step.fast_ready = !split_decay &&
+                detail::fast_projection_supported<Scalar> &&
+                detail::projection_coeff_ordinary<Scalar>(step.retained) &&
+                detail::projection_coeff_ordinary<Scalar>(step.progress);
+            step.use_progress = std::abs(step.progress) <= std::abs(step.retained);
+        }
+
+        T candidate_value{};
+        if constexpr (detail::fast_projection_supported<Scalar>) {
+            if (step.fast_ready) {
+                using Work = detail::ProjectionWork<Scalar>;
+                constexpr Work eps = std::numeric_limits<Work>::epsilon();
+                for (std::size_t i = 0; i < Values::size; ++i) {
+                    const long double from = Values::at(value_, i);
+                    const long double to = Values::at(target, i);
+                    const long double diff = to - from;
+                    const long double a = step.use_progress ? diff : -diff;
+                    const long double b = step.use_progress ? step.progress : step.retained;
+                    const long double c = step.use_progress ? from : to;
+                    Work sum{};
+                    Work radius{};
+                    if constexpr (std::is_same_v<Work, long double>) {
+                        const long double product = a * b;
+                        sum = product + c;
+                        radius = (2.5L * eps) * (std::abs(product) + std::abs(sum));
+                    } else {
+                        const double product = static_cast<double>(a) * static_cast<double>(b);
+                        const double addend = static_cast<double>(c);
+                        sum = product + addend;
+                        radius = (16.0 * eps) * (std::abs(product) + std::abs(addend));
+                    }
+                    Scalar projected{};
+                    if (!detail::certify_projection_interval<Scalar>(sum, radius, projected)) {
+                        const long double ref = detail::fallback_blend(from, to, step.retained, step.progress,
+                                                                       nearest_rounding);
+                        if (!(std::abs(ref) <= std::numeric_limits<Scalar>::max())) {
+                            return Result<void>::err(ErrorCode::NonFiniteValue, "Reactive step exceeds the state range.");
+                        }
+                        projected = static_cast<Scalar>(ref);
+                    }
+                    Values::at(candidate_value, i) = projected;
+                }
+                value_ = tolerance_ && Values::distance(candidate_value, target) <= *tolerance_
+                    ? target
+                    : candidate_value;
+                if (!cache_hit && rounding >= 0) {
+                    cached_delta_ = delta;
+                    cached_rounding_ = rounding;
+                    cached_step_ = step;
+                }
+                return Result<void>::ok();
+            }
+        }
+
         typename Values::Wide next{};
+        detail::WideFma reference{nearest_rounding};
         for (std::size_t i = 0; i < Values::size; ++i) {
             const long double from = Values::at(value_, i);
             const long double to = Values::at(target, i);
-            next[i] = split_decay ? to + detail::decayed_difference(from, to, quarter, quarter)
-                                  : detail::reactive_projection<typename Values::Scalar>(!tolerance_, [&](auto& fma) {
-                                        return detail::reactive_blend(from, to, retained, progress, fma);
-                                    });
+            next[i] = split_decay
+                ? to + detail::decayed_difference(from, to, quarter, quarter)
+                : detail::reactive_blend(from, to, step.retained, step.progress, reference);
         }
 
         const auto candidate = Values::narrow(next);
@@ -355,6 +523,11 @@ public:
         value_ = tolerance_ && Values::distance(candidate.value(), target) <= *tolerance_
             ? target
             : candidate.value();
+        if (!cache_hit && !split_decay && rounding >= 0) {
+            cached_delta_ = delta;
+            cached_rounding_ = rounding;
+            cached_step_ = step;
+        }
         return Result<void>::ok();
     }
 
@@ -362,6 +535,14 @@ public:
 
 private:
     using Values = detail::ReactiveValues<T>;
+    using Scalar = typename Values::Scalar;
+
+    struct DampedStep {
+        long double retained = 1;
+        long double progress = 0;
+        bool fast_ready = false;
+        bool use_progress = false;
+    };
 
     static Result<DampedValue> create(T initial_value, double seconds, long double decay,
                                       std::optional<double> tolerance) noexcept {
@@ -383,6 +564,9 @@ private:
     double seconds_;
     long double decay_;
     std::optional<double> tolerance_;
+    Time cached_delta_{Time::from_nanoseconds(-1)};
+    int cached_rounding_ = -1;
+    DampedStep cached_step_{};
 };
 
 // Position is in value units, velocity is in value units per second.
@@ -421,6 +605,24 @@ inline long double scaled_difference(long double a, long double b, long double s
     return std::isfinite(difference) ? difference * scale : a * scale - b * scale;
 }
 
+TWINK_DETAIL_NOINLINE inline long double fallback_motion_position(long double from, long double to,
+                                                                  long double initial_velocity,
+                                                                  const MotionStep& step,
+                                                                  bool nearest_rounding) noexcept {
+    WideFma reference{nearest_rounding};
+    return reference(step.velocity_to_position, initial_velocity,
+                     reactive_blend(from, to, step.retained_position, step.position_progress, reference));
+}
+
+TWINK_DETAIL_NOINLINE inline long double fallback_motion_velocity(long double from, long double to,
+                                                                  long double initial_velocity,
+                                                                  const MotionStep& step,
+                                                                  bool nearest_rounding) noexcept {
+    WideFma reference{nearest_rounding};
+    return reference(step.retained_velocity, initial_velocity,
+                     scaled_difference(from, to, step.offset_to_velocity));
+}
+
 template <typename T>
 class ReactiveMotion {
 public:
@@ -439,25 +641,187 @@ public:
         return Result<void>::ok();
     }
 
-    Result<void> advance(const T& target, const MotionStep& step, long double seconds,
-                         std::optional<double> max_speed = {}) noexcept {
+    template <typename ComputeStep>
+    Result<void> update_step(const T& target, Time delta, ComputeStep compute_step,
+                             std::optional<double> max_speed = {}) noexcept {
+        const auto valid = validate_reactive_update(target, delta);
+        if (!valid || delta == Time::zero()) {
+            return valid;
+        }
+
+        const int rounding = std::fegetround();
+        const bool nearest_rounding = is_nearest_rounding(rounding);
+        const bool cache_hit = rounding >= 0 && delta == cached_delta_ && rounding == cached_rounding_;
+        MotionStep step{};
+        bool fast_ready = false;
+        bool use_progress = false;
+        long double seconds = 0;
+        if (cache_hit) {
+            step = {
+                cached_step_.retained_position,
+                cached_step_.position_progress,
+                cached_step_.velocity_to_position,
+                cached_step_.offset_to_velocity,
+                cached_step_.retained_velocity,
+                1,
+            };
+            fast_ready = cached_step_.fast_ready;
+            use_progress = cached_step_.use_progress;
+            if (max_speed) {
+                seconds = delta.to_seconds();
+            }
+        } else {
+            seconds = delta.to_seconds();
+            step = compute_step(seconds);
+            fast_ready = step.remaining_decay == 1 &&
+                fast_projection_supported<Scalar> &&
+                projection_coeff_ordinary<Scalar>(step.retained_position) &&
+                projection_coeff_ordinary<Scalar>(step.position_progress) &&
+                projection_coeff_ordinary<Scalar>(step.velocity_to_position) &&
+                projection_coeff_ordinary<Scalar>(step.offset_to_velocity) &&
+                projection_coeff_ordinary<Scalar>(step.retained_velocity);
+            use_progress = std::abs(step.position_progress) <= std::abs(step.retained_position);
+        }
+
+        const auto result = advance(target, step, fast_ready, use_progress, seconds, nearest_rounding, max_speed);
+        if (result && !cache_hit && step.remaining_decay == 1 && rounding >= 0) {
+            cached_delta_ = delta;
+            cached_rounding_ = rounding;
+            cached_step_ = {
+                step.retained_position,
+                step.position_progress,
+                step.velocity_to_position,
+                step.offset_to_velocity,
+                step.retained_velocity,
+                fast_ready,
+                use_progress,
+            };
+        }
+        return result;
+    }
+
+private:
+    using Values = ReactiveValues<T>;
+    using Scalar = typename Values::Scalar;
+
+    struct CachedStep {
+        long double retained_position = 1;
+        long double position_progress = 0;
+        long double velocity_to_position = 0;
+        long double offset_to_velocity = 0;
+        long double retained_velocity = 1;
+        bool fast_ready = false;
+        bool use_progress = false;
+    };
+
+    Result<void> advance(const T& target, const MotionStep& step, bool fast_ready, bool use_progress,
+                         long double seconds, bool nearest_rounding, std::optional<double> max_speed) noexcept {
+        if constexpr (fast_projection_supported<Scalar>) {
+            if (!max_speed && fast_ready) {
+                using Work = ProjectionWork<Scalar>;
+                constexpr Work eps = std::numeric_limits<Work>::epsilon();
+                T next_position{};
+                T next_velocity{};
+                for (std::size_t i = 0; i < Values::size; ++i) {
+                    const long double from = Values::at(state_.value, i);
+                    const long double to = Values::at(target, i);
+                    const long double initial_velocity = Values::at(state_.velocity, i);
+                    // Keep to - from and from - to separate for exact signed zero and directed rounding.
+                    const long double diff_to_from = to - from;
+                    const long double diff_from_to = from - to;
+
+                    {
+                        const long double a1 = use_progress ? diff_to_from : -diff_to_from;
+                        const long double b1 = use_progress ? step.position_progress : step.retained_position;
+                        const long double c1 = use_progress ? from : to;
+                        Work sum{};
+                        Work radius{};
+                        if constexpr (std::is_same_v<Work, long double>) {
+                            const long double p1 = a1 * b1;
+                            const long double blended = p1 + c1;
+                            const long double p2 = step.velocity_to_position * initial_velocity;
+                            sum = p2 + blended;
+                            radius = (2.5L * eps) *
+                                (std::abs(p1) + std::abs(blended) + std::abs(p2) + std::abs(sum));
+                        } else {
+                            const double p1 = static_cast<double>(a1) * static_cast<double>(b1);
+                            const double c1_d = static_cast<double>(c1);
+                            const double blended = p1 + c1_d;
+                            const double p2 = static_cast<double>(step.velocity_to_position) *
+                                static_cast<double>(initial_velocity);
+                            sum = p2 + blended;
+                            radius = (16.0 * eps) *
+                                (std::abs(p1) + std::abs(c1_d) + std::abs(p2) + std::abs(blended));
+                        }
+                        Scalar projected{};
+                        if (!certify_projection_interval<Scalar>(sum, radius, projected)) {
+                            const long double ref = fallback_motion_position(from, to, initial_velocity, step,
+                                                                             nearest_rounding);
+                            if (!(std::abs(ref) <= std::numeric_limits<Scalar>::max())) {
+                                return Result<void>::err(ErrorCode::NonFiniteValue, "Reactive step exceeds the state range.");
+                            }
+                            projected = static_cast<Scalar>(ref);
+                        }
+                        Values::at(next_position, i) = projected;
+                    }
+
+                    {
+                        const long double scaled = diff_from_to * step.offset_to_velocity;
+                        Work sum{};
+                        Work radius{};
+                        if constexpr (std::is_same_v<Work, long double>) {
+                            const long double pv = step.retained_velocity * initial_velocity;
+                            sum = pv + scaled;
+                            radius = (2.5L * eps) * (std::abs(pv) + std::abs(sum));
+                        } else {
+                            const double pv = static_cast<double>(step.retained_velocity) *
+                                static_cast<double>(initial_velocity);
+                            const double sd = static_cast<double>(scaled);
+                            sum = pv + sd;
+                            radius = (16.0 * eps) * (std::abs(pv) + std::abs(sd));
+                        }
+                        Scalar projected{};
+                        if (!certify_projection_interval<Scalar>(sum, radius, projected)) {
+                            const long double ref = fallback_motion_velocity(from, to, initial_velocity, step,
+                                                                             nearest_rounding);
+                            if (!(std::abs(ref) <= std::numeric_limits<Scalar>::max())) {
+                                return Result<void>::err(ErrorCode::NonFiniteValue, "Reactive step exceeds the state range.");
+                            }
+                            projected = static_cast<Scalar>(ref);
+                        }
+                        Values::at(next_velocity, i) = projected;
+                    }
+                }
+
+                if (settling_ && Values::distance(next_position, target) <= settling_->position &&
+                    Values::distance(next_velocity, T{}) <= settling_->velocity) {
+                    state_ = {target, T{}};
+                } else {
+                    state_ = {next_position, next_velocity};
+                }
+                return Result<void>::ok();
+            }
+        }
+
         typename Values::Wide position{};
         typename Values::Wide velocity{};
-        for (std::size_t i = 0; i < Values::size; ++i) {
-            const long double from = Values::at(state_.value, i);
-            const long double to = Values::at(target, i);
-            const long double initial_velocity = Values::at(state_.velocity, i);
-            if (step.remaining_decay == 1) {
-                const bool ordinary_allowed = !max_speed && !settling_;
-                position[i] = reactive_projection<typename Values::Scalar>(ordinary_allowed, [&](auto& fma) {
-                    return fma(step.velocity_to_position, initial_velocity,
-                               reactive_blend(from, to, step.retained_position, step.position_progress, fma));
-                });
-                velocity[i] = reactive_projection<typename Values::Scalar>(ordinary_allowed, [&](auto& fma) {
-                    return fma(step.retained_velocity, initial_velocity,
-                               scaled_difference(from, to, step.offset_to_velocity));
-                });
-            } else {
+        WideFma reference{nearest_rounding};
+        if (step.remaining_decay == 1) {
+            for (std::size_t i = 0; i < Values::size; ++i) {
+                const long double from = Values::at(state_.value, i);
+                const long double to = Values::at(target, i);
+                const long double initial_velocity = Values::at(state_.velocity, i);
+                position[i] = reference(step.velocity_to_position, initial_velocity,
+                                        reactive_blend(from, to, step.retained_position, step.position_progress,
+                                                       reference));
+                velocity[i] = reference(step.retained_velocity, initial_velocity,
+                                        scaled_difference(from, to, step.offset_to_velocity));
+            }
+        } else {
+            for (std::size_t i = 0; i < Values::size; ++i) {
+                const long double from = Values::at(state_.value, i);
+                const long double to = Values::at(target, i);
+                const long double initial_velocity = Values::at(state_.velocity, i);
                 position[i] = to + (decayed_difference(from, to, step.retained_position, step.remaining_decay)
                     + decayed_product(initial_velocity, step.velocity_to_position, step.remaining_decay));
                 velocity[i] = decayed_difference(from, to, step.offset_to_velocity, step.remaining_decay)
@@ -466,13 +830,13 @@ public:
         }
 
         const auto next_position = max_speed
-            ? Values::limit(state_.value, position, *max_speed, seconds)
+            ? Values::limit(state_.value, position, *max_speed, seconds, nearest_rounding)
             : Values::narrow(position);
         if (!next_position) {
             return Result<void>::err(next_position.error());
         }
         const auto next_velocity = max_speed
-            ? Values::limit(T{}, velocity, *max_speed, 1)
+            ? Values::limit(T{}, velocity, *max_speed, 1, nearest_rounding)
             : Values::narrow(velocity);
         if (!next_velocity) {
             return Result<void>::err(next_velocity.error());
@@ -487,11 +851,11 @@ public:
         return Result<void>::ok();
     }
 
-private:
-    using Values = ReactiveValues<T>;
-
     ReactiveState<T> state_;
     std::optional<SettlingTolerance> settling_;
+    Time cached_delta_{Time::from_nanoseconds(-1)};
+    int cached_rounding_ = -1;
+    CachedStep cached_step_{};
 };
 
 } // namespace detail
@@ -525,13 +889,9 @@ public:
     Result<void> snap(const T& value) noexcept { return replace_state({value, T{}}); }
 
     Result<void> update(const T& target, Time delta) noexcept {
-        const auto valid = detail::validate_reactive_update(target, delta);
-        if (!valid || delta == Time::zero()) {
-            return valid;
-        }
-        const long double seconds = delta.to_seconds();
-        return motion_.advance(target, detail::critical_step(seconds, seconds / time_constant_seconds_),
-                               seconds, max_speed_);
+        return motion_.update_step(target, delta, [this](long double seconds) noexcept {
+            return detail::critical_step(seconds, seconds / time_constant_seconds_);
+        }, max_speed_);
     }
 
     Result<void> update(const T& target, Duration delta) noexcept { return update(target, delta.as_time()); }
@@ -580,12 +940,9 @@ public:
     Result<void> snap(const T& value) noexcept { return replace_state({value, T{}}); }
 
     Result<void> update(const T& target, Time delta) noexcept {
-        const auto valid = detail::validate_reactive_update(target, delta);
-        if (!valid || delta == Time::zero()) {
-            return valid;
-        }
-        const long double seconds = delta.to_seconds();
-        return motion_.advance(target, detail::spring_step(seconds, frequency_, damping_ratio_), seconds);
+        return motion_.update_step(target, delta, [this](long double seconds) noexcept {
+            return detail::spring_step(seconds, frequency_, damping_ratio_);
+        });
     }
 
     Result<void> update(const T& target, Duration delta) noexcept { return update(target, delta.as_time()); }
@@ -601,3 +958,5 @@ private:
 };
 
 } // namespace twink
+
+#undef TWINK_DETAIL_NOINLINE

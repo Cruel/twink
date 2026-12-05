@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 #include <array>
+#include <cfenv>
+#include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <new>
 
@@ -307,6 +310,93 @@ void projection_cancellation_and_rounding() {
             "projection rounds below midpoint");
     require(above.update(next, Time::from_nanoseconds(1'001'000'000)) && above.value() == next,
             "projection rounds above midpoint");
+
+    // Zero-component signed-zero preservation across repeated steps and rounding modes.
+    using Vec3 = std::array<double, 3>;
+    const auto frame = Time::from_nanoseconds(16'000'000);
+    auto check_signed_zero_step = [&]() {
+        const Vec3 neg_zero{-0.0, 0.0, -0.0};
+        const Vec3 pos_zero{0.0, -0.0, 0.0};
+        auto sp_reused = twink::Spring<Vec3>::from_natural_frequency(neg_zero, 5.0, 0.4).value();
+        require(sp_reused.update(pos_zero, frame).has_value(), "zero-component spring first step");
+        const auto after_first = sp_reused.state();
+        require(sp_reused.update(neg_zero, frame).has_value(), "zero-component spring second step");
+        auto sp_fresh = twink::Spring<Vec3>::from_natural_frequency(after_first.value, 5.0, 0.4).value();
+        require(sp_fresh.replace_state(after_first).has_value(), "fresh spring copies state");
+        require(sp_fresh.update(neg_zero, frame).has_value(), "fresh spring matches reused second step");
+        require(std::memcmp(&sp_reused.value(), &sp_fresh.value(), sizeof(Vec3)) == 0 &&
+                    std::memcmp(&sp_reused.velocity(), &sp_fresh.velocity(), sizeof(Vec3)) == 0,
+                "zero-component signed-zero bits match fresh instance");
+    };
+    check_signed_zero_step();
+
+    // Repeated delta, varied delta, snap, and mid-stream rounding-mode transitions must match fresh steps.
+    auto check_reused_matches_fresh = [&](const Vec3& target, Time dt,
+                                          twink::DampedValue<Vec3>& damped,
+                                          twink::SmoothDamp<Vec3>& smooth,
+                                          twink::Spring<Vec3>& spring) {
+        auto fresh_damped = twink::DampedValue<Vec3>::from_half_life(damped.value(), 0.25, 1e-6).value();
+        auto fresh_smooth = twink::SmoothDamp<Vec3>::create(smooth.value(), 0.2, {},
+                                                            twink::SettlingTolerance{1e-6, 1e-6}).value();
+        auto fresh_spring = twink::Spring<Vec3>::from_natural_frequency(spring.value(), 5.0, 0.4,
+                                                                        twink::SettlingTolerance{1e-6, 1e-6}).value();
+        require(fresh_smooth.replace_state(smooth.state()).has_value() &&
+                    fresh_spring.replace_state(spring.state()).has_value(),
+                "copy reactive state to fresh reference");
+        require(damped.update(target, dt).has_value() && fresh_damped.update(target, dt).has_value(),
+                "damped step succeeds");
+        require(smooth.update(target, dt).has_value() && fresh_smooth.update(target, dt).has_value(),
+                "smooth step succeeds");
+        require(spring.update(target, dt).has_value() && fresh_spring.update(target, dt).has_value(),
+                "spring step succeeds");
+        require(std::memcmp(&damped.value(), &fresh_damped.value(), sizeof(Vec3)) == 0,
+                "cached damped value matches fresh computation bit-for-bit");
+        require(std::memcmp(&smooth.value(), &fresh_smooth.value(), sizeof(Vec3)) == 0 &&
+                    std::memcmp(&smooth.velocity(), &fresh_smooth.velocity(), sizeof(Vec3)) == 0,
+                "cached smooth state matches fresh computation bit-for-bit");
+        require(std::memcmp(&spring.value(), &fresh_spring.value(), sizeof(Vec3)) == 0 &&
+                    std::memcmp(&spring.velocity(), &fresh_spring.velocity(), sizeof(Vec3)) == 0,
+                "cached spring state matches fresh computation bit-for-bit");
+    };
+
+    auto damped3 = twink::DampedValue<Vec3>::from_half_life({1.0, -0.5, 0.0}, 0.25, 1e-6).value();
+    auto smooth3 = twink::SmoothDamp<Vec3>::create({1.0, -0.5, 0.0}, 0.2, {},
+                                                   twink::SettlingTolerance{1e-6, 1e-6}).value();
+    auto spring3 = twink::Spring<Vec3>::from_natural_frequency({1.0, -0.5, 0.0}, 5.0, 0.4,
+                                                               twink::SettlingTolerance{1e-6, 1e-6}).value();
+    const auto half_frame = Time::from_nanoseconds(8'000'000);
+    check_reused_matches_fresh({2.3, -1.7, 0.0}, frame, damped3, smooth3, spring3);
+    check_reused_matches_fresh({-0.4, 3.2, 0.5}, frame, damped3, smooth3, spring3);
+    check_reused_matches_fresh({0.9, -2.1, 0.0}, half_frame, damped3, smooth3, spring3);
+    require(damped3.snap({0.0, 0.0, 0.0}).has_value() &&
+                smooth3.snap({0.0, 0.0, 0.0}).has_value() &&
+                spring3.snap({0.0, 0.0, 0.0}).has_value(),
+            "snap preserves cache validity");
+    check_reused_matches_fresh({1.25, -0.75, 0.0}, frame, damped3, smooth3, spring3);
+
+    const int original_rounding = std::fegetround();
+#ifdef FE_DOWNWARD
+    if (std::fesetround(FE_DOWNWARD) == 0) {
+        check_signed_zero_step();
+        check_reused_matches_fresh({-1.1, 2.4, -0.0}, frame, damped3, smooth3, spring3);
+    }
+#endif
+#ifdef FE_UPWARD
+    if (std::fesetround(FE_UPWARD) == 0) {
+        check_signed_zero_step();
+        check_reused_matches_fresh({3.7, -0.9, 0.0}, frame, damped3, smooth3, spring3);
+    }
+#endif
+#ifdef FE_TOWARDZERO
+    if (std::fesetround(FE_TOWARDZERO) == 0) {
+        check_signed_zero_step();
+        check_reused_matches_fresh({-2.2, 1.8, -0.0}, frame, damped3, smooth3, spring3);
+    }
+#endif
+    if (original_rounding != -1) {
+        std::fesetround(original_rounding);
+    }
+    check_reused_matches_fresh({0.25, -0.125, 0.0}, frame, damped3, smooth3, spring3);
 }
 
 void invalid_damping_leaves_state_unchanged() {
